@@ -180,8 +180,13 @@ impl Editor {
         }
         self.finish_edit_gesture();
         if let Some(image) = self.image.clone() {
-            self.busy = Some(Busy::AgxLevels(self.load_generation));
-            self.status = "Measuring scene exposure for AgX…".into();
+            self.start_busy(
+                Busy::AgxLevels(self.load_generation),
+                ErrorScope::AgxLevels(self.load_generation),
+                "Measuring AgX levels",
+                "Measuring scene exposure for AgX…",
+                true,
+            );
             self.send(Work::AgxLevels {
                 load_id: self.load_generation,
                 revision: self.history.revision(),

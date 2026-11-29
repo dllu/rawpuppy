@@ -67,27 +67,66 @@ impl BrushStroke {
     }
 }
 impl Editor {
+    fn checkerboard_texture(&mut self, ctx: &egui::Context) -> egui::TextureId {
+        let texture = self.checkerboard.get_or_insert_with(|| {
+            let a = Color32::from_gray(31);
+            let b = Color32::from_gray(36);
+            let image = egui::ColorImage {
+                size: [2, 2],
+                source_size: Vec2::new(2., 2.),
+                pixels: vec![a, b, b, a],
+            };
+            let options = egui::TextureOptions {
+                magnification: egui::TextureFilter::Nearest,
+                minification: egui::TextureFilter::Nearest,
+                wrap_mode: egui::TextureWrapMode::Repeat,
+                mipmap_mode: None,
+            };
+            ctx.load_texture("canvas-checkerboard", image, options)
+        });
+        texture.id()
+    }
+
     pub(super) fn canvas(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(Color32::from_rgb(20, 22, 24))
-                    .inner_margin(18.),
+                    .inner_margin(14.),
             )
             .show(ui, |ui| {
+                let panel_rect = ui.max_rect();
                 if self.image.is_none() {
-                    ui.centered_and_justified(|ui| {
-                        ui.vertical_centered(|ui| {
-                            ui.label("Drop a RAW file here, or open a photograph.");
-                            ui.add_space(18.);
-                            if ui.button("Open photograph…").clicked() {
-                                self.choose_photo();
-                            }
+                    if matches!(self.busy, Some(Busy::Load(_))) {
+                        self.canvas_activity_strip(ui, panel_rect);
+                        self.loading_photo_overlay(ui, panel_rect);
+                    } else {
+                        ui.centered_and_justified(|ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Drop a RAW photograph here")
+                                        .heading()
+                                        .color(Color32::from_rgb(215, 220, 226)),
+                                );
+                                ui.add_space(6.);
+                                ui.label(
+                                    egui::RichText::new(
+                                        "RAF, DNG, ARW, NEF, CR3, ORF, RW2, TIFF, EXR, PNG or JPEG",
+                                    )
+                                    .small()
+                                    .color(Color32::GRAY),
+                                );
+                                ui.add_space(18.);
+                                if ui.button("Open photograph…").clicked() {
+                                    self.choose_photo(&ui.ctx().clone());
+                                }
+                            });
                         });
-                    });
+                    }
                     return;
                 }
                 self.canvas_toolbar(ui);
+                let now = ui.ctx().input(|i| i.time);
                 let image = self.image.as_ref().unwrap();
                 let crop = if self.tool.full_canvas() {
                     self.framing
@@ -141,6 +180,7 @@ impl Editor {
                                 self.center[i] + offset[i]
                             });
                             self.zoom_towards(anchor, scroll);
+                            self.last_interaction = now;
                         }
                     }
                 }
@@ -155,6 +195,7 @@ impl Editor {
                     let delta = ui.input(|i| i.pointer.delta());
                     self.center[0] -= delta.x / full.x;
                     self.center[1] -= delta.y / full.y;
+                    self.last_interaction = now;
                 }
                 let full = fitted * self.zoom;
                 let visible = Vec2::new(full.x.min(available.x), full.y.min(available.y));
@@ -189,22 +230,15 @@ impl Editor {
                         ui.ctx().request_repaint();
                     }
                 }
-                // Checkerboard makes out-of-image perspective corners visible.
+                // Checkerboard makes out-of-image perspective corners visible (single tiled quad).
                 let square = 16.;
-                for y in 0..(visible.y / square).ceil() as usize {
-                    for x in 0..(visible.x / square).ceil() as usize {
-                        let r = Rect::from_min_size(
-                            rect.min + Vec2::new(x as f32 * square, y as f32 * square),
-                            Vec2::splat(square),
-                        )
-                        .intersect(rect);
-                        ui.painter().rect_filled(
-                            r,
-                            0.,
-                            Color32::from_gray(if (x + y) % 2 == 0 { 31 } else { 36 }),
-                        );
-                    }
-                }
+                let checker_id = self.checkerboard_texture(ui.ctx());
+                let checker_uv = Rect::from_min_max(
+                    Pos2::ZERO,
+                    Pos2::new(visible.x / (2. * square), visible.y / (2. * square)),
+                );
+                ui.painter()
+                    .image(checker_id, rect, checker_uv, Color32::WHITE);
                 // A pending preview covers its rendered region, not the new viewport.
                 // Reproject and clip it so zoom/pan never stretches stale pixels.
                 let canvas_region = crate::geometry::subrect(crop, region);
@@ -354,7 +388,53 @@ impl Editor {
                     self.stroke_recorded = false;
                     self.brush_stroke = BrushStroke::default();
                 }
+
+                let pointer_down =
+                    ui.input(|i| i.pointer.primary_down() || i.pointer.middle_down());
+                if pointer_down && self.preview_pending {
+                    self.last_interaction = now;
+                }
+                let mut refining_now = false;
+                if !self.preview_pending
+                    && let Some(due) = self.refine_due
+                {
+                    if !pointer_down {
+                        if now >= due {
+                            self.refine_due = None;
+                            self.changed();
+                            refining_now = true;
+                        } else {
+                            let wait_ms = ((due - now) * 1000.).ceil().clamp(16., 200.) as u64;
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(wait_ms));
+                        }
+                    } else {
+                        self.refine_due = Some(now + 0.16);
+                    }
+                }
+
                 if self.preview_pending && self.busy.is_none() {
+                    let interacting =
+                        !refining_now && (pointer_down || (now - self.last_interaction) < 0.14);
+                    let max_dim = self.preview_size[0].max(self.preview_size[1]);
+                    const DRAFT_EDGE: usize = 768;
+                    let use_draft = interacting && max_dim > DRAFT_EDGE;
+                    let request_size = if use_draft {
+                        let scale_down = DRAFT_EDGE as f32 / max_dim as f32;
+                        [
+                            ((self.preview_size[0] as f32 * scale_down).round() as usize).max(1),
+                            ((self.preview_size[1] as f32 * scale_down).round() as usize).max(1),
+                        ]
+                    } else {
+                        self.preview_size
+                    };
+                    if use_draft {
+                        self.refine_due = Some(now + 0.16);
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(160));
+                    } else {
+                        self.refine_due = None;
+                    }
                     let edits = if self.compare {
                         Edits {
                             geometry: self.edits.geometry.clone(),
@@ -371,21 +451,42 @@ impl Editor {
                     } else {
                         self.viewport
                     };
+                    if self.preview_requests.len() >= 32 {
+                        self.preview_requests.pop_front();
+                    }
+                    self.preview_requests
+                        .push_back((self.generation, use_draft));
+                    match &mut self.preview_flight {
+                        Some(flight) => {
+                            if refining_now {
+                                flight.refining = true;
+                            }
+                        }
+                        None => {
+                            self.preview_flight = Some(activity::PreviewFlight {
+                                started: Instant::now(),
+                                refining: refining_now,
+                            });
+                        }
+                    }
                     self.send(Work::Render {
                         id: self.generation,
                         image: self.image.as_ref().unwrap().clone(),
                         edits,
                         region: render_region,
-                        size: self.preview_size,
-                        overview: self
-                            .navigator
-                            .open
+                        size: request_size,
+                        overview: (!use_draft && self.navigator.open)
                             .then(|| navigator::Overview::new(crop, [w, h])),
                         profile: self.display_resolved.icc.clone(),
                         hdr: self.hdr_white_scale.is_some(),
                     });
                     self.preview_pending = false;
                 }
+
+                // Visual progress & activity overlays over the canvas.
+                self.canvas_activity_strip(ui, panel_rect);
+                self.loading_photo_overlay(ui, panel_rect);
+                self.canvas_activity_overlays(ui, panel_rect);
             });
     }
 

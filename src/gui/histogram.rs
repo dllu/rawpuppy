@@ -9,7 +9,9 @@ pub(super) struct Histogram(Box<[[f32; BINS]; 3]>);
 impl Histogram {
     pub(super) fn from_pixels(pixels: &[[f32; 4]]) -> Self {
         let mut bins = Box::new([[0_f32; BINS]; 3]);
-        for &[r, g, b, alpha] in pixels {
+        // Keep exact sampling on smaller rasters while bounding CPU time on 4K+ previews.
+        let stride = (pixels.len() / 262_144).max(1);
+        for &[r, g, b, alpha] in pixels.iter().step_by(stride) {
             if alpha < 0.5 {
                 continue;
             }

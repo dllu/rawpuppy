@@ -177,6 +177,7 @@ impl Editor {
                 Vec2::ZERO
             };
         }
+        let now = ui.ctx().input(|i| i.time);
         if (response.clicked_by(egui::PointerButton::Primary)
             || response.dragged_by(egui::PointerButton::Primary)
             || (response.is_pointer_button_down_on() && primary_down))
@@ -185,6 +186,7 @@ impl Editor {
             self.center = (position(p) + self.navigator.drag_offset)
                 .clamp(Vec2::ZERO, Vec2::splat(1.))
                 .into();
+            self.last_interaction = now;
         }
         if let Some(p) = response.hover_pos() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -194,6 +196,7 @@ impl Editor {
                     self.center = anchor;
                 }
                 self.zoom_towards(anchor, scroll);
+                self.last_interaction = now;
             }
         }
 

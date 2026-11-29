@@ -18,8 +18,9 @@ use cudarc::{
         CudaContext, CudaFunction, CudaStream, LaunchConfig, PushKernelArg,
         sys::CUdevice_attribute::*,
     },
-    nvrtc::{CompileOptions, compile_ptx_with_opts},
+    nvrtc::{CompileOptions, Ptx, compile_ptx_with_opts},
 };
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     marker::PhantomData,
@@ -161,6 +162,45 @@ fn compile<K: CubeKernel>(kernel: K) -> Result<(String, String, usize)> {
     Ok((compiled.source, compiled.entrypoint_name, shared))
 }
 
+fn ptx_cache_path(arch: &str, source: &str) -> Option<std::path::PathBuf> {
+    let mut hasher = Sha256::new();
+    hasher.update(b"rawpuppy-ptx-v1\0");
+    hasher.update(arch.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(source.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Some(
+        dirs::cache_dir()?
+            .join("rawpuppy")
+            .join("ptx")
+            .join(format!("{hex}.ptx")),
+    )
+}
+
+fn load_cached_ptx(arch: &str, source: &str) -> Option<Ptx> {
+    let path = ptx_cache_path(arch, source)?;
+    let text = std::fs::read_to_string(path).ok()?;
+    (!text.is_empty()).then(|| Ptx::from_src(text))
+}
+
+fn store_cached_ptx(arch: &str, source: &str, ptx: &Ptx) -> Result<()> {
+    let Some(path) = ptx_cache_path(arch, source) else {
+        return Ok(());
+    };
+    let parent = path.parent().context("PTX cache directory missing")?;
+    std::fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    use std::io::Write as _;
+    temp.write_all(ptx.to_src().as_bytes())?;
+    let _ = temp.persist(&path);
+    Ok(())
+}
+
 impl SystemCuda {
     pub fn try_new() -> Result<Option<Self>> {
         let context = CudaContext::new(0)?;
@@ -235,10 +275,17 @@ impl SystemCuda {
                 let major = context.attribute(CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR)?;
                 let minor = context.attribute(CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR)?;
                 let suffix = if major >= 9 { "a" } else { "" };
+                let arch = format!("--gpu-architecture=sm_{major}{minor}{suffix}");
+                if let Some(cached) = load_cached_ptx(&arch, &source)
+                    && let Ok(module) = context.load_module(cached)
+                    && let Ok(function) = module.load_function(&entry)
+                {
+                    return Ok(function);
+                }
                 let ptx = compile_ptx_with_opts(
                     &source,
                     CompileOptions {
-                        options: vec![format!("--gpu-architecture=sm_{major}{minor}{suffix}")],
+                        options: vec![arch.clone()],
                         include_paths: vec![
                             cubecl::cuda::install::include_path().display().to_string(),
                             cubecl::cuda::install::cccl_include_path()
@@ -248,6 +295,7 @@ impl SystemCuda {
                         ..Default::default()
                     },
                 )?;
+                let _ = store_cached_ptx(&arch, &source, &ptx);
                 Ok(context.load_module(ptx)?.load_function(&entry)?)
             })?
             .join()

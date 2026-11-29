@@ -4,6 +4,41 @@ use super::sliders::{exposure_slider, linear_slider};
 use super::*;
 use crate::config::Module;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum SidebarTab {
+    #[default]
+    All,
+    Develop,
+    Geometry,
+    Retouch,
+}
+
+impl SidebarTab {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Develop => "Develop",
+            Self::Geometry => "Geometry",
+            Self::Retouch => "Retouch",
+        }
+    }
+
+    fn includes(self, section: Section) -> bool {
+        match self {
+            Self::All => true,
+            Self::Develop => matches!(
+                section,
+                Section::Light | Section::Tone | Section::Color | Section::Detail | Section::Split
+            ),
+            Self::Geometry => matches!(section, Section::Framing),
+            Self::Retouch => matches!(
+                section,
+                Section::Retouch | Section::Ai | Section::Sensor | Section::Output
+            ),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Section {
     Framing,
@@ -36,6 +71,7 @@ impl Section {
 
 #[derive(Default)]
 pub(super) struct Sidebar {
+    tab: SidebarTab,
     heights: [Option<f32>; 10],
     overrides: [Option<bool>; 10],
     open: [bool; 10],
@@ -50,7 +86,19 @@ impl Sidebar {
     }
 
     pub(super) fn shows_ai(&self) -> bool {
-        self.open[Section::Ai as usize]
+        self.tab.includes(Section::Ai) && self.open[Section::Ai as usize]
+    }
+
+    pub(super) fn ensure_section_visible(&mut self, section: Section) {
+        if !self.tab.includes(section) {
+            self.tab = match section {
+                Section::Framing => SidebarTab::Geometry,
+                Section::Retouch | Section::Ai | Section::Sensor | Section::Output => {
+                    SidebarTab::Retouch
+                }
+                _ => SidebarTab::Develop,
+            };
+        }
     }
 
     fn plan(&mut self, height: f32, font_size: f32, expand: bool, framing: bool) {
@@ -60,8 +108,11 @@ impl Sidebar {
         let mut remaining = height - (10. * (font_size + 20.) + font_size + 22.);
         self.open =
             std::array::from_fn(|i| self.overrides[i].unwrap_or(i == Section::Light as usize));
-        if framing {
+        if framing || self.tab == SidebarTab::Geometry {
             self.open[Section::Framing as usize] = true;
+        }
+        if self.tab == SidebarTab::Retouch && self.overrides[Section::Retouch as usize].is_none() {
+            self.open[Section::Retouch as usize] = true;
         }
         for (i, estimate) in estimated.iter().enumerate() {
             if self.open[i] {
@@ -93,27 +144,113 @@ impl Sidebar {
     fn show<R>(
         &mut self,
         section: Section,
+        active: bool,
         ui: &mut egui::Ui,
         body: impl FnOnce(&mut egui::Ui) -> R,
-    ) -> egui::CollapsingResponse<R> {
+    ) -> Option<egui::CollapsingResponse<R>> {
+        if !self.tab.includes(section) {
+            return None;
+        }
         let i = section as usize;
-        let response = egui::CollapsingHeader::new(section.label())
-            .open(Some(self.open[i]))
-            .show(ui, body);
-        if response.header_response.clicked() {
-            self.overrides[i] = Some(!self.open[i]);
-            ui.ctx().request_repaint();
+        let card = egui::Frame::new()
+            .fill(Color32::from_rgb(35, 38, 42))
+            .stroke(egui::Stroke::new(
+                1.,
+                if self.open[i] {
+                    Color32::from_rgb(48, 52, 58)
+                } else {
+                    Color32::from_rgb(40, 43, 48)
+                },
+            ))
+            .corner_radius(6.)
+            .inner_margin(egui::Margin::symmetric(10, 7));
+        let response = card
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                let title = egui::RichText::new(section.label()).strong();
+                let response = egui::CollapsingHeader::new(title)
+                    .id_salt(section.label())
+                    .open(Some(self.open[i]))
+                    .show(ui, |ui| {
+                        ui.add_space(4.);
+                        body(ui)
+                    });
+                if active {
+                    let dot_pos = Pos2::new(
+                        ui.max_rect().right() - 6.,
+                        response.header_response.rect.center().y,
+                    );
+                    ui.painter().circle_filled(dot_pos, 3.5, ACCENT);
+                }
+                if response.header_response.clicked() {
+                    self.overrides[i] = Some(!self.open[i]);
+                    ui.ctx().request_repaint();
+                }
+                if response.fully_open()
+                    && let Some(body) = &response.body_response
+                {
+                    self.heights[i] = Some(body.rect.height() + ui.spacing().item_spacing.y + 16.);
+                }
+                response
+            })
+            .inner;
+        Some(response)
+    }
+}
+
+fn section_active(section: Section, edits: &Edits) -> bool {
+    let neutral = Edits::default();
+    match section {
+        Section::Light => {
+            edits.scene.exposure != 0.
+                || edits.scene.vignette != [0.; 2]
+                || edits.scene.graduated.exposure != 0.
         }
-        if response.fully_open()
-            && let Some(body) = &response.body_response
-        {
-            self.heights[i] = Some(body.rect.height() + ui.spacing().item_spacing.y);
+        Section::Tone => edits.tone != neutral.tone || edits.display.curve != neutral.display.curve,
+        Section::Color => {
+            !matches!(
+                edits.scene.illuminant,
+                crate::calibration::Illuminant::Camera | crate::calibration::Illuminant::Legacy
+            ) || edits.scene.calibration != [1.; 3]
+                || edits.scene.mixer != neutral.scene.mixer
         }
-        response
+        Section::Framing => edits.geometry != neutral.geometry || edits.lens.mode != LensMode::Off,
+        Section::Detail => !edits.detail.is_default(),
+        Section::Sensor => {
+            edits.raw.reconstruction != Reconstruction::Mhc
+                || edits.raw.hot_pixels
+                || edits.raw.denoise > 0.
+        }
+        Section::Split => edits.display.split_strength > 0.,
+        Section::Retouch => !edits.display.retouch.is_empty(),
+        Section::Ai => !edits.display.synthesis.is_empty(),
+        Section::Output => false,
     }
 }
 
 impl Editor {
+    fn ai_fills_stale(&mut self) -> bool {
+        if self.edits.display.synthesis.is_empty() {
+            return false;
+        }
+        let key = (self.load_generation, self.generation);
+        if let Some((load, generation, stale)) = self.ai_stale_cache
+            && (load, generation) == key
+        {
+            return stale;
+        }
+        let color_revision = self.image.as_ref().map_or(0, |i| i.metadata.color_revision);
+        let stale = crate::synthesis::recipe_hash(&self.edits).is_ok_and(|h| {
+            self.edits
+                .display
+                .synthesis
+                .iter()
+                .any(|f| f.recipe_sha256 != h || f.source_color_revision != color_revision)
+        });
+        self.ai_stale_cache = Some((key.0, key.1, stale));
+        stale
+    }
+
     pub(super) fn controls(&mut self, ui: &mut egui::Ui) {
         let source_image = self.image.clone();
         let mut sidebar = std::mem::take(&mut self.sidebar);
@@ -124,9 +261,15 @@ impl Editor {
             .resizable(true)
             .frame(egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(12.))
             .show(ui, |ui| {
-                ui.add_space(12.);
+                ui.add_space(4.);
                 if let Some(image) = &self.image {
-                    ui.add(egui::Label::new(egui::RichText::new(&image.metadata.model).heading().strong()).wrap()).on_hover_text(&image.metadata.model);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&image.metadata.model).heading().strong(),
+                        )
+                        .wrap(),
+                    )
+                    .on_hover_text(&image.metadata.model);
                     ui.label(
                         egui::RichText::new(format!(
                             "{} × {} · {:.1} MP",
@@ -146,12 +289,53 @@ impl Editor {
                 if self.image.is_some() {
                     self.navigator_controls(ui);
                 }
-                ui.separator();
+                ui.add_space(2.);
+                // Streamlined workspace filter tabs to keep the sidebar uncluttered.
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(23, 25, 28))
+                    .corner_radius(6.)
+                    .inner_margin(egui::Margin::symmetric(4, 3))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.;
+                            for tab in [
+                                SidebarTab::All,
+                                SidebarTab::Develop,
+                                SidebarTab::Geometry,
+                                SidebarTab::Retouch,
+                            ] {
+                                if ui
+                                    .selectable_label(sidebar.tab == tab, tab.label())
+                                    .clicked()
+                                {
+                                    sidebar.tab = tab;
+                                }
+                            }
+                        });
+                    });
+                ui.add_space(4.);
                 let previous = self.edits.clone();
-                sidebar.plan(ui.available_height(), self.preferences.config.ui.font_size, self.preferences.config.ui.expand_sections, self.framing.panel_open);
+                sidebar.plan(
+                    ui.available_height(),
+                    self.preferences.config.ui.font_size,
+                    self.preferences.config.ui.expand_sections,
+                    self.framing.panel_open,
+                );
+                let active_light = section_active(Section::Light, &self.edits);
+                let active_tone = section_active(Section::Tone, &self.edits);
+                let active_color = section_active(Section::Color, &self.edits);
+                let active_framing = section_active(Section::Framing, &self.edits);
+                let active_detail = section_active(Section::Detail, &self.edits);
+                let active_sensor = section_active(Section::Sensor, &self.edits);
+                let active_split = section_active(Section::Split, &self.edits);
+                let active_retouch = section_active(Section::Retouch, &self.edits);
+                let active_ai = section_active(Section::Ai, &self.edits);
+                let ctx_for_dialogs = ui.ctx().clone();
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.;
                     ui.add_enabled_ui(self.image.is_some() && !self.compare && self.busy.is_none(), |ui| {
-                        sidebar.show(Section::Light, ui, |ui| {
+                        sidebar.show(Section::Light, active_light, ui, |ui| {
                                 exposure_slider(ui, &mut self.edits.scene.exposure);
                                 egui::CollapsingHeader::new("Vignetting").show(ui, |ui| {
                                 slider(
@@ -204,12 +388,20 @@ impl Editor {
                                     );
                                 }
                                 });
-                                self.module_defaults_button(ui, Module::Light);
+                                ui.horizontal_wrapped(|ui| {
+                                    self.module_defaults_button(ui, Module::Light);
+                                    if active_light && ui.small_button("Reset").clicked() {
+                                        let def = &self.preferences.config.defaults.light;
+                                        self.edits.scene.exposure = def.exposure;
+                                        self.edits.scene.vignette = def.vignette;
+                                        self.edits.scene.graduated = Default::default();
+                                    }
+                                });
                             });
-                        sidebar.show(Section::Tone, ui, |ui| {
+                        sidebar.show(Section::Tone, active_tone, ui, |ui| {
                             self.tone_controls(ui);
                         });
-                        sidebar.show(Section::Color, ui, |ui| {
+                        sidebar.show(Section::Color, active_color, ui, |ui| {
                                 self.calibration_controls(ui);
                                 egui::CollapsingHeader::new("Channel mixer").show(ui, |ui| {
                                     for (label, row) in
@@ -227,8 +419,18 @@ impl Editor {
                                         });
                                     }
                                 });
+                                if active_color && ui.small_button("Reset colour").clicked() {
+                                    let default_scene = source_image
+                                        .as_ref()
+                                        .map_or_else(Edits::default, |i| Edits::for_image(i))
+                                        .scene;
+                                    self.edits.scene.illuminant = default_scene.illuminant;
+                                    self.edits.scene.calibration = default_scene.calibration;
+                                    self.edits.scene.mixer = default_scene.mixer;
+                                    self.calibration_status = None;
+                                }
                             });
-                        let framing_panel = sidebar.show(Section::Framing, ui, |ui| {
+                        let framing_panel = sidebar.show(Section::Framing, active_framing, ui, |ui| {
                             self.framing_controls(ui);
                             egui::CollapsingHeader::new("Camera lens corrections").show(ui, |ui| {
                             if let Some(name) = source_image.as_ref().and_then(|i| i.metadata.lens_model.as_ref()) {
@@ -314,14 +516,23 @@ impl Editor {
                             ui.checkbox(&mut self.perspective_mask,"Architecture mask (SAM 3)");
                             });
                         });
-                        if framing_panel.header_response.clicked() { self.framing.panel_open = false; }
-                        sidebar.show(Section::Detail, ui, |ui| {
+                        if let Some(framing_panel) = framing_panel
+                            && framing_panel.header_response.clicked()
+                        {
+                            self.framing.panel_open = false;
+                        }
+                        sidebar.show(Section::Detail, active_detail, ui, |ui| {
                             slider(ui, &mut self.edits.detail.sharpen, 0. ..=1., "Sharpen", "");
                             slider(ui, &mut self.edits.detail.local_contrast, 0. ..=1., "Local contrast", "");
                             ui.label(egui::RichText::new("View at 100% to judge fine detail.").small().color(Color32::GRAY));
-                            self.module_defaults_button(ui, Module::Detail);
+                            ui.horizontal_wrapped(|ui| {
+                                self.module_defaults_button(ui, Module::Detail);
+                                if active_detail && ui.small_button("Reset").clicked() {
+                                    self.edits.detail = Default::default();
+                                }
+                            });
                         });
-                        sidebar.show(Section::Sensor, ui, |ui| {
+                        sidebar.show(Section::Sensor, active_sensor, ui, |ui| {
                             egui::ComboBox::from_label("Reconstruction")
                                 .selected_text(match self.edits.raw.reconstruction {
                                     Reconstruction::Mhc => "Standard",
@@ -357,7 +568,7 @@ impl Editor {
                             ); }
                             self.module_defaults_button(ui, Module::Sensor);
                         });
-                        sidebar.show(Section::Split, ui, |ui| {
+                        sidebar.show(Section::Split, active_split, ui, |ui| {
                             slider(
                                 ui,
                                 &mut self.edits.display.split_strength,
@@ -373,8 +584,14 @@ impl Editor {
                                 ui.label("Highlights");
                                 ui.color_edit_button_rgb(&mut self.edits.display.highlights);
                             });
+                            if active_split && ui.small_button("Reset split toning").clicked() {
+                                let neutral = Edits::default().display;
+                                self.edits.display.split_strength = neutral.split_strength;
+                                self.edits.display.shadows = neutral.shadows;
+                                self.edits.display.highlights = neutral.highlights;
+                            }
                         });
-                        sidebar.show(Section::Retouch, ui, |ui| {
+                        sidebar.show(Section::Retouch, active_retouch, ui, |ui| {
                             ui.horizontal(|ui| {
                                 for (tool, label) in [(Tool::Clone, "Clone"), (Tool::Heal, "Heal")] {
                                     if ui.selectable_label(self.tool == tool, label).clicked() {
@@ -389,14 +606,8 @@ impl Editor {
                                 self.edits.display.retouch.clear();
                             }
                         });
-                        sidebar.show(Section::Ai, ui, |ui| {
-                            let stale = crate::synthesis::recipe_hash(&self.edits).is_ok_and(|h| {
-                                self.edits
-                                    .display
-                                    .synthesis
-                                    .iter()
-                                    .any(|f| f.recipe_sha256 != h || f.source_color_revision!=self.image.as_ref().map_or(0,|i|i.metadata.color_revision))
-                            });
+                        sidebar.show(Section::Ai, active_ai, ui, |ui| {
+                            let stale = self.ai_fills_stale();
                             ui.add_enabled_ui(cfg!(feature = "moebius"), |ui| {
                                 if ui.selectable_label(self.tool == Tool::Mask, "Paint area").clicked() {
                                     self.toggle_tool(Tool::Mask);
@@ -460,7 +671,7 @@ impl Editor {
                                 self.edits.display.synthesis.clear();
                             }
                         });
-                        sidebar.show(Section::Output, ui, |ui| {
+                        sidebar.show(Section::Output, false, ui, |ui| {
                         egui::ComboBox::from_label("Export color")
                             .selected_text(format!("{:?}", self.space))
                             .show_ui(ui, |ui| {
@@ -478,13 +689,14 @@ impl Editor {
                                     );
                                 }
                             });
-                        if ui.add_enabled(self.hdr_white_scale.is_none(), egui::Button::new("Choose display profile…")).clicked()
-                            && let Some(path) = rfd::FileDialog::new()
-                                .add_filter("ICC profile", &["icc", "icm"])
-                                .pick_file()
+                        if ui
+                            .add_enabled(
+                                self.hdr_white_scale.is_none() && !self.dialog_open,
+                                egui::Button::new("Choose display profile…"),
+                            )
+                            .clicked()
                         {
-                            self.profile = Some(path);
-                            self.changed();
+                            self.choose_display_profile(&ctx_for_dialogs);
                         }
                         if self.profile.is_some() && ui.small_button("Use automatic display colour").clicked() {self.profile=None;}
                         let display_label = self.display_resolved.label.as_str();
@@ -502,6 +714,7 @@ impl Editor {
                             .color(Color32::GRAY),
                         );
                         });
+                        ui.add_space(4.);
                         if ui.small_button("Reset all edits").clicked() {
                             self.edits = source_image.as_ref().map_or_else(Edits::default, |i| self.preferences.config.defaults.for_image(i));
                             self.sync_framing_aspect();

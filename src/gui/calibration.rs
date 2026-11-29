@@ -145,8 +145,13 @@ impl Editor {
         }
         self.finish_edit_gesture();
         if let Some(image) = self.image.clone() {
-            self.busy = Some(Busy::Calibrate(self.load_generation));
-            self.status = "Estimating illuminant from scene colour…".into();
+            self.start_busy(
+                Busy::Calibrate(self.load_generation),
+                ErrorScope::Calibrate(self.load_generation),
+                "Estimating illuminant",
+                "Estimating illuminant from scene colour…",
+                true,
+            );
             self.send(Work::Calibrate {
                 load_id: self.load_generation,
                 revision: self.history.revision(),

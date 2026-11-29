@@ -225,9 +225,21 @@ pub(super) enum PreviewPixels {
     Hdr(display::hdr::Frame),
 }
 
+#[cfg(test)]
 pub(super) fn worker(
     rx: mpsc::Receiver<Work>,
     tx: mpsc::Sender<Reply>,
+    ctx: egui::Context,
+    backend: Backend,
+) {
+    worker_with_progress(rx, tx, None, None, ctx, backend);
+}
+
+pub(super) fn worker_with_progress(
+    rx: mpsc::Receiver<Work>,
+    tx: mpsc::Sender<Reply>,
+    progress_tx: Option<mpsc::Sender<activity::ProgressUpdate>>,
+    cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     ctx: egui::Context,
     backend: Backend,
 ) {
@@ -236,6 +248,21 @@ pub(super) fn worker(
     let mut display_encoder = display::Encoder::default();
     let mut last_preview = None;
     let mut overview_cache = None;
+    let report_progress = |scope: ErrorScope, stage: String, fraction: Option<f32>| {
+        if let Some(progress_tx) = &progress_tx {
+            let _ = progress_tx.send(activity::ProgressUpdate {
+                scope,
+                stage,
+                fraction,
+            });
+            ctx.request_repaint();
+        }
+    };
+    let is_cancelled = || {
+        cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+    };
     loop {
         let mut work = if renderer.reconstruction_pending() {
             match rx.recv_timeout(std::time::Duration::from_millis(100)) {
@@ -275,7 +302,9 @@ pub(super) fn worker(
                 renderer.cancel_reconstruction();
                 last_preview = None;
                 overview_cache = None;
+                report_progress(scope, "Decoding sensor data…".into(), None);
                 let image = Arc::new(SensorImage::open(&path)?);
+                report_progress(scope, "Loading saved edits…".into(), Some(0.85));
                 let edits = sidecar::load_for_default(&path, defaults.for_image(&image))?;
                 renderer.set_document(path.clone());
                 Ok(Reply::Opened {
@@ -359,6 +388,7 @@ pub(super) fn worker(
                 crop,
             } => {
                 let mut report = if manual {
+                    report_progress(scope, "Fitting perspective guides…".into(), None);
                     crate::perspective::fit_guides(
                         &edits.geometry.guides,
                         [image.metadata.width, image.metadata.height],
@@ -366,9 +396,18 @@ pub(super) fn worker(
                         mode,
                     )?
                 } else {
+                    report_progress(
+                        scope,
+                        "Detecting straight architectural edges…".into(),
+                        None,
+                    );
                     perspective.run(&mut renderer, image.clone(), &edits, mode, provider)?
                 };
-                if apply && let Some(geometry) = &mut report.solution {
+                if apply
+                    && !is_cancelled()
+                    && let Some(geometry) = &mut report.solution
+                {
+                    report_progress(scope, "Fitting gap-free crop…".into(), Some(0.85));
                     crate::crop::after_perspective(&image, &edits, geometry, crop)?;
                 }
                 Ok(Reply::Perspective {
@@ -386,6 +425,7 @@ pub(super) fn worker(
                 edits,
                 constraint,
             } => {
+                report_progress(scope, "Searching largest gap-free rectangle…".into(), None);
                 let crop = crate::crop::largest(&image, &edits, constraint)?;
                 Ok(Reply::AutoCropped {
                     load_id,
@@ -403,6 +443,7 @@ pub(super) fn worker(
                 region,
                 pick,
             } => {
+                report_progress(scope, "Measuring scene dynamic range…".into(), None);
                 let agx = renderer.estimate_agx(image, &edits, region, pick)?;
                 Ok(Reply::AgxEstimated {
                     load_id,
@@ -418,6 +459,7 @@ pub(super) fn worker(
                 edits,
                 region,
             } => {
+                report_progress(scope, "Sampling scene illuminant…".into(), None);
                 let sample = crate::calibration::estimate(&image, &edits, region)?;
                 Ok(Reply::Calibrated {
                     load_id,
@@ -451,6 +493,7 @@ pub(super) fn worker(
                 seed,
                 regenerate,
             } => {
+                report_progress(scope, "Planning fill regions…".into(), None);
                 renderer.set_document(path);
                 let hash = crate::synthesis::recipe_hash(&edits)?;
                 let (w, h) = renderer.dimensions(image.clone(), &edits, None)?;
@@ -494,7 +537,21 @@ pub(super) fn worker(
                 if regenerate {
                     current.display.synthesis.clear();
                 }
-                for job in jobs {
+                let total_jobs = jobs.len();
+                for (index, job) in jobs.into_iter().enumerate() {
+                    if is_cancelled() {
+                        break;
+                    }
+                    let stage = if total_jobs > 1 {
+                        format!("Generating fill {} of {total_jobs}…", index + 1)
+                    } else {
+                        "Generating local fill…".into()
+                    };
+                    report_progress(
+                        scope,
+                        stage,
+                        (total_jobs > 1).then(|| index as f32 / total_jobs as f32),
+                    );
                     let settings = crate::moebius::Sampling {
                         steps,
                         seed,
@@ -511,7 +568,15 @@ pub(super) fn worker(
                         current.display.synthesis.push(fill.clone());
                         fills.push(fill);
                     }
-                    ctx.request_repaint();
+                    report_progress(
+                        scope,
+                        if total_jobs > 1 {
+                            format!("Completed {} of {total_jobs}", index + 1)
+                        } else {
+                            "Finalizing fill…".into()
+                        },
+                        Some((index + 1) as f32 / total_jobs.max(1) as f32),
+                    );
                 }
                 Ok(Reply::Generated {
                     load_id,
@@ -529,16 +594,16 @@ pub(super) fn worker(
                 image,
                 edits,
                 space,
-            } => {
-                ensure!(
-                    path.canonicalize().ok().as_ref() != Some(&original.canonicalize()?),
-                    "Export cannot overwrite the original"
-                );
-                let capture = image.metadata.capture.clone();
-                let rendered = renderer.render(image, &edits, None)?;
-                export::write_with_metadata(&path, &rendered, space, true, &capture)?;
-                Ok(Reply::Exported { load_id, path })
-            }
+            } => run_export(
+                &mut renderer,
+                load_id,
+                original,
+                path,
+                image,
+                edits,
+                space,
+                &report_progress,
+            ),
         })();
         let reply = result.unwrap_or_else(|e| {
             let error = if let Some(destination) = destination {
@@ -551,6 +616,96 @@ pub(super) fn worker(
                 message: format!("{error:#}"),
             }
         });
+        if tx.send(reply).is_err() {
+            break;
+        }
+        ctx.request_repaint();
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn run_export(
+    renderer: &mut Renderer,
+    load_id: u64,
+    original: PathBuf,
+    path: PathBuf,
+    image: Arc<SensorImage>,
+    edits: Edits,
+    space: OutputSpace,
+    report_progress: &impl Fn(ErrorScope, String, Option<f32>),
+) -> Result<Reply> {
+    let scope = ErrorScope::Export(load_id);
+    ensure!(
+        path.canonicalize().ok().as_ref() != Some(&original.canonicalize()?),
+        "Export cannot overwrite the original"
+    );
+    renderer.set_document(original);
+    let capture = image.metadata.capture.clone();
+    report_progress(scope, "Rendering full resolution…".into(), Some(0.15));
+    let rendered = renderer.render(image, &edits, None)?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_uppercase)
+        .unwrap_or_else(|| "image".into());
+    report_progress(
+        scope,
+        format!("Encoding {ext} and writing EXIF…"),
+        Some(0.75),
+    );
+    export::write_with_metadata(&path, &rendered, space, true, &capture)?;
+    report_progress(scope, "Finalizing file…".into(), Some(0.98));
+    Ok(Reply::Exported { load_id, path })
+}
+
+/// Dedicated background lane for full-resolution exports so previews and editing stay responsive.
+pub(super) fn export_worker(
+    rx: mpsc::Receiver<Work>,
+    tx: mpsc::Sender<Reply>,
+    progress_tx: mpsc::Sender<activity::ProgressUpdate>,
+    ctx: egui::Context,
+    backend: Backend,
+) {
+    let report_progress = |scope: ErrorScope, stage: String, fraction: Option<f32>| {
+        let _ = progress_tx.send(activity::ProgressUpdate {
+            scope,
+            stage,
+            fraction,
+        });
+        ctx.request_repaint();
+    };
+    for work in rx {
+        let Work::Export {
+            load_id,
+            original,
+            path,
+            image,
+            edits,
+            space,
+        } = work
+        else {
+            continue;
+        };
+        let scope = ErrorScope::Export(load_id);
+        let destination = format!("Exporting {}", path.display());
+        // Create a fresh renderer per export and drop it immediately afterward so
+        // idle exports retain zero extra GPU/RAM buffers.
+        let mut renderer = Renderer::new(backend);
+        let reply = run_export(
+            &mut renderer,
+            load_id,
+            original,
+            path,
+            image,
+            edits,
+            space,
+            &report_progress,
+        )
+        .unwrap_or_else(|e| Reply::Error {
+            scope,
+            message: format!("{:#}", e.context(destination)),
+        });
+        drop(renderer);
         if tx.send(reply).is_err() {
             break;
         }

@@ -80,6 +80,9 @@ Eligible coherent CUDA devices share the existing sensor/output allocations;
 
 In the editor, drop a photo to open it. Scroll over the photo to zoom at the
 pointer, drag to pan, press `F` to fit, `1` for actual pixels, and `B` to compare.
+Double-click any slider track or label to reset it, and use the sidebar tabs (`All`,
+`Develop`, `Geometry`, `Retouch`) to focus the controls. Exports run in the background
+without blocking editing, and slow tasks show live progress bars with cancellation (`Esc`).
 Use the **Navigator** under the histogram to pan or zoom from the whole-image
 preview. Edits save automatically. `Ctrl/Cmd S` flushes immediately. Undo with
 `Ctrl/Cmd Z`. Clone/heal uses Alt-click to choose a source. A custom monitor ICC

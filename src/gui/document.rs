@@ -1,20 +1,35 @@
 //! Document actions, history integration and replies scoped to the current photo.
 use super::*;
+use std::sync::atomic::Ordering;
 
 impl Editor {
     pub(super) fn send(&mut self, work: Work) {
         let saving = matches!(work, Work::Save { .. });
-        let tx = if saving { &self.save_tx } else { &self.tx };
+        let exporting = matches!(work, Work::Export { .. });
+        let tx = if saving {
+            &self.save_tx
+        } else if exporting {
+            &self.export_tx
+        } else {
+            &self.tx
+        };
         if tx.send(work).is_err() {
             self.error = Some(
                 if saving {
                     "Sidecar writer stopped"
+                } else if exporting {
+                    "Export worker stopped"
                 } else {
                     "Photo worker stopped"
                 }
                 .into(),
             );
-            self.busy = None;
+            if exporting {
+                self.export_activity = None;
+            } else {
+                self.busy = None;
+                self.busy_activity = None;
+            }
             if saving {
                 self.autosave.in_flight = None;
                 self.autosave.failed = true;
@@ -22,13 +37,56 @@ impl Editor {
             }
         }
     }
+
+    pub(super) fn start_busy(
+        &mut self,
+        busy: Busy,
+        scope: ErrorScope,
+        title: impl Into<String>,
+        stage: impl Into<String>,
+        cancellable: bool,
+    ) {
+        let stage = stage.into();
+        self.worker_cancel.store(false, Ordering::Release);
+        self.cancelled_op = None;
+        self.busy = Some(busy);
+        self.status = stage.clone();
+        self.busy_activity = Some(activity::TaskActivity::new(
+            scope,
+            title,
+            stage,
+            cancellable.then(|| self.worker_cancel.clone()),
+        ));
+    }
+
     pub(super) fn open(&mut self, path: PathBuf) {
         self.set_tool(Tool::View);
         self.set_compare(false);
         self.load_generation = self.load_generation.wrapping_add(1);
         self.generation = self.generation.wrapping_add(1);
-        self.busy = Some(Busy::Load(self.load_generation));
-        self.status = "Decoding photograph…".into();
+        self.min_preview_generation = self.generation;
+        self.displayed_generation = 0;
+        self.preview_requests.clear();
+        self.preview_flight = None;
+        self.refine_due = None;
+        self.reconstruction_progress = None;
+        let filename = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let title = if filename.is_empty() {
+            "Opening photograph…".into()
+        } else {
+            format!("Opening {filename}")
+        };
+        self.start_busy(
+            Busy::Load(self.load_generation),
+            ErrorScope::Load(self.load_generation),
+            title,
+            "Decoding photograph…",
+            false,
+        );
         self.send(Work::Open {
             id: self.load_generation,
             path,
@@ -45,21 +103,62 @@ impl Editor {
             self.open(path);
         }
     }
-    pub(super) fn choose_photo(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Open photograph")
-            .add_filter(
-                "Photographs",
-                &[
-                    "raf", "dng", "nef", "cr2", "cr3", "arw", "orf", "rw2", "pef", "srw", "raw",
-                    "jpg", "jpeg", "png", "tif", "tiff", "exr",
-                ],
-            )
-            .pick_file()
+
+    fn spawn_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        run: impl FnOnce() -> DialogResult + Send + 'static,
+    ) {
+        if self.dialog_open {
+            return;
+        }
+        self.dialog_open = true;
+        #[cfg(target_os = "macos")]
         {
-            self.request_open(path);
+            let result = run();
+            let _ = self.dialog_tx.send(result);
+            ctx.request_repaint();
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let tx = self.dialog_tx.clone();
+            let ctx = ctx.clone();
+            let _ = std::thread::Builder::new()
+                .name("file-dialog".into())
+                .spawn(move || {
+                    let result = run();
+                    let _ = tx.send(result);
+                    ctx.request_repaint();
+                });
         }
     }
+
+    pub(super) fn choose_photo(&mut self, ctx: &egui::Context) {
+        self.spawn_dialog(ctx, || {
+            let path = rfd::FileDialog::new()
+                .set_title("Open photograph")
+                .add_filter(
+                    "Photographs",
+                    &[
+                        "raf", "dng", "nef", "cr2", "cr3", "arw", "orf", "rw2", "pef", "srw",
+                        "raw", "jpg", "jpeg", "png", "tif", "tiff", "exr",
+                    ],
+                )
+                .pick_file();
+            DialogResult::OpenPhoto(path)
+        });
+    }
+
+    pub(super) fn choose_display_profile(&mut self, ctx: &egui::Context) {
+        self.spawn_dialog(ctx, || {
+            let path = rfd::FileDialog::new()
+                .set_title("Choose display ICC profile")
+                .add_filter("ICC profile", &["icc", "icm"])
+                .pick_file();
+            DialogResult::DisplayProfile(path)
+        });
+    }
+
     pub(super) fn remember(&mut self, previous: Edits) {
         if self.history.record(previous, &self.edits) {
             self.changed();
@@ -99,9 +198,18 @@ impl Editor {
             if !apply {
                 self.set_tool(Tool::Perspective);
             }
-            self.busy = Some(Busy::Perspective(self.load_generation));
-            self.status = "Finding straight architectural edges…".into();
             self.perspective_status = None;
+            self.start_busy(
+                Busy::Perspective(self.load_generation),
+                ErrorScope::Perspective(self.load_generation),
+                if manual {
+                    "Fitting perspective"
+                } else {
+                    "Analyzing perspective"
+                },
+                "Finding straight architectural edges…",
+                true,
+            );
             self.send(Work::Perspective {
                 load_id: self.load_generation,
                 revision: self.history.revision(),
@@ -127,8 +235,13 @@ impl Editor {
         }
         self.finish_edit_gesture();
         if let Some(image) = self.image.clone() {
-            self.busy = Some(Busy::AutoCrop(self.load_generation));
-            self.status = "Finding the largest crop without empty corners…".into();
+            self.start_busy(
+                Busy::AutoCrop(self.load_generation),
+                ErrorScope::AutoCrop(self.load_generation),
+                "Fitting crop",
+                "Finding the largest crop without empty corners…",
+                true,
+            );
             self.send(Work::AutoCrop {
                 load_id: self.load_generation,
                 revision: self.history.revision(),
@@ -153,7 +266,9 @@ impl Editor {
         if let Some(path) = &self.path {
             self.autosave.failed = false;
             self.autosave.in_flight = Some(self.edits.clone());
-            self.status = "Saving edits…".into();
+            if self.busy.is_none() {
+                self.status = "Saving edits…".into();
+            }
             self.send(Work::Save {
                 load_id: self.load_generation,
                 path: sidecar::path_for(path),
@@ -180,52 +295,126 @@ impl Editor {
                 seed: self.ai_seed,
                 regenerate,
             };
-            self.busy = Some(Busy::Generate(self.load_generation));
-            self.status = "Generating local fill…".into();
+            self.start_busy(
+                Busy::Generate(self.load_generation),
+                ErrorScope::Generate(self.load_generation),
+                if gaps {
+                    "Filling geometric corners"
+                } else if regenerate {
+                    "Updating generated fills"
+                } else {
+                    "Generating AI fill"
+                },
+                "Generating local fill…",
+                true,
+            );
             self.send(work);
         }
         #[cfg(not(feature = "moebius"))]
         let _ = (gaps, regenerate);
     }
-    pub(super) fn export(&mut self) {
-        if self.busy.is_some() {
+    pub(super) fn export(&mut self, ctx: &egui::Context) {
+        if self.export_activity.is_some() || matches!(self.busy, Some(Busy::Load(_))) {
             return;
         }
-        let (Some(image), Some(original)) = (&self.image, &self.path) else {
+        let (Some(image), Some(original)) = (self.image.clone(), self.path.clone()) else {
             return;
         };
-        let default = original.file_stem().unwrap_or_default().to_string_lossy();
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Export photograph")
-            .set_file_name(format!("{default}.jpg"))
-            .add_filter("JPEG", &["jpg", "jpeg"])
-            .add_filter("16-bit PNG", &["png"])
-            .add_filter("16-bit TIFF", &["tif", "tiff"])
-            .add_filter("Float EXR", &["exr"])
-            .save_file()
-        {
-            let space = if path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("exr"))
-            {
-                OutputSpace::LinearSrgb
-            } else {
-                self.space
-            };
-            let work = Work::Export {
-                load_id: self.load_generation,
-                original: original.clone(),
-                path,
-                image: image.clone(),
-                edits: self.edits.clone(),
+        let default = original
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let edits = self.edits.clone();
+        let space = self.space;
+        self.spawn_dialog(ctx, move || {
+            let destination = rfd::FileDialog::new()
+                .set_title("Export photograph")
+                .set_file_name(format!("{default}.jpg"))
+                .add_filter("JPEG", &["jpg", "jpeg"])
+                .add_filter("16-bit PNG", &["png"])
+                .add_filter("16-bit TIFF", &["tif", "tiff"])
+                .add_filter("Float EXR", &["exr"])
+                .save_file();
+            DialogResult::ExportPhoto {
+                original,
+                image,
+                edits: Box::new(edits),
                 space,
-            };
-            self.busy = Some(Busy::Export(self.load_generation));
-            self.status = "Exporting full resolution…".into();
-            self.send(work);
-        }
+                destination,
+            }
+        });
     }
+
+    pub(super) fn start_export(
+        &mut self,
+        original: PathBuf,
+        path: PathBuf,
+        image: Arc<SensorImage>,
+        edits: Edits,
+        space: OutputSpace,
+    ) {
+        let space = if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exr"))
+        {
+            OutputSpace::LinearSrgb
+        } else {
+            space
+        };
+        self.export_generation = self.export_generation.wrapping_add(1);
+        let export_id = self.export_generation;
+        self.export_activity = Some(activity::ExportActivity::new(export_id, &path));
+        if self.busy.is_none() {
+            self.status = format!(
+                "Exporting {} in background…",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            );
+        }
+        self.send(Work::Export {
+            load_id: export_id,
+            original,
+            path,
+            image,
+            edits,
+            space,
+        });
+    }
+
     pub(super) fn poll(&mut self, ctx: &egui::Context) {
+        while let Ok(dialog) = self.dialog_rx.try_recv() {
+            self.dialog_open = false;
+            match dialog {
+                DialogResult::OpenPhoto(Some(path)) => self.request_open(path),
+                DialogResult::ExportPhoto {
+                    original,
+                    image,
+                    edits,
+                    space,
+                    destination: Some(path),
+                } => self.start_export(original, path, image, *edits, space),
+                DialogResult::DisplayProfile(Some(path)) => {
+                    self.profile = Some(path);
+                    self.changed();
+                }
+                _ => {}
+            }
+        }
+        while let Ok(update) = self.progress_rx.try_recv() {
+            if let Some(task) = &mut self.busy_activity
+                && task.scope == update.scope
+            {
+                task.stage = update.stage.clone();
+                task.fraction = update.fraction;
+                self.status = update.stage;
+            } else if let ErrorScope::Export(id) = update.scope
+                && let Some(export) = &mut self.export_activity
+                && export.id == id
+            {
+                export.stage = update.stage;
+                export.fraction = update.fraction;
+            }
+        }
         while let Ok(reply) = self.rx.try_recv() {
             match reply {
                 Reply::Opened {
@@ -253,6 +442,13 @@ impl Editor {
                     self.stroke_recorded = false;
                     self.mask.clear();
                     self.busy = None;
+                    self.busy_activity = None;
+                    self.cancelled_op = None;
+                    self.reconstruction_progress = None;
+                    self.preview_requests.clear();
+                    self.preview_flight = None;
+                    self.refine_due = None;
+                    self.ai_stale_cache = None;
                     self.perspective_status = None;
                     self.calibration_status = None;
                     self.framing = framing::Framing::default();
@@ -262,6 +458,8 @@ impl Editor {
                     self.tool = Tool::View;
                     self.compare = false;
                     self.changed();
+                    self.min_preview_generation = self.generation;
+                    self.displayed_generation = 0;
                     self.status = "Ready".into();
                 }
                 Reply::Preview {
@@ -275,7 +473,22 @@ impl Editor {
                     backend,
                     managed_display,
                     reconstruction_progress,
-                } if id == self.generation => {
+                } if id == self.generation
+                    || (id >= self.min_preview_generation
+                        && id >= self.displayed_generation
+                        && id <= self.generation) =>
+                {
+                    let mut is_draft = false;
+                    while let Some(&(req_id, draft)) = self.preview_requests.front() {
+                        if req_id < id {
+                            self.preview_requests.pop_front();
+                        } else if req_id == id {
+                            is_draft = draft;
+                            break;
+                        } else {
+                            break;
+                        }
+                    }
                     #[cfg(target_os = "macos")]
                     {
                         self.present_managed = managed_display;
@@ -311,8 +524,15 @@ impl Editor {
                             }
                         }
                     }
+                    self.displayed_generation = id;
                     self.histogram = Some(histogram);
                     self.navigator.update(ctx, overview);
+                    self.reconstruction_progress = reconstruction_progress;
+                    if id == self.generation {
+                        self.preview_flight = None;
+                    } else if let Some(flight) = &mut self.preview_flight {
+                        flight.started = Instant::now();
+                    }
                     if self.busy.is_none() {
                         self.status = if let Some([done, total]) = reconstruction_progress {
                             if total == 0 {
@@ -320,6 +540,8 @@ impl Editor {
                             } else {
                                 format!("Preparing Joint AI {done}/{total} · Standard preview")
                             }
+                        } else if is_draft {
+                            format!("Interactive preview {:.0} ms · {backend}", elapsed * 1000.)
                         } else {
                             format!("Preview {:.0} ms · {backend}", elapsed * 1000.)
                         };
@@ -332,7 +554,15 @@ impl Editor {
                     report,
                     apply,
                 } if load_id == self.load_generation => {
-                    ErrorScope::Perspective(load_id).finish_busy(&mut self.busy);
+                    let scope = ErrorScope::Perspective(load_id);
+                    if self.cancelled_op == Some(scope) {
+                        self.cancelled_op = None;
+                        continue;
+                    }
+                    scope.finish_busy(&mut self.busy);
+                    if self.busy.is_none() {
+                        self.busy_activity = None;
+                    }
                     if previous == self.edits && revision == self.history.revision() {
                         self.perspective_status = Some(report.reason.clone());
                         let aspect =
@@ -394,7 +624,15 @@ impl Editor {
                     crop,
                     aspect,
                 } if load_id == self.load_generation => {
-                    ErrorScope::AutoCrop(load_id).finish_busy(&mut self.busy);
+                    let scope = ErrorScope::AutoCrop(load_id);
+                    if self.cancelled_op == Some(scope) {
+                        self.cancelled_op = None;
+                        continue;
+                    }
+                    scope.finish_busy(&mut self.busy);
+                    if self.busy.is_none() {
+                        self.busy_activity = None;
+                    }
                     if previous == self.edits && revision == self.history.revision() {
                         self.edits.geometry.crop = crop;
                         self.edits.geometry.crop_aspect = aspect;
@@ -411,7 +649,15 @@ impl Editor {
                     previous,
                     agx,
                 } if load_id == self.load_generation => {
-                    ErrorScope::AgxLevels(load_id).finish_busy(&mut self.busy);
+                    let scope = ErrorScope::AgxLevels(load_id);
+                    if self.cancelled_op == Some(scope) {
+                        self.cancelled_op = None;
+                        continue;
+                    }
+                    scope.finish_busy(&mut self.busy);
+                    if self.busy.is_none() {
+                        self.busy_activity = None;
+                    }
                     if previous == self.edits && revision == self.history.revision() {
                         self.edits.tone.agx = agx;
                         self.remember(previous);
@@ -426,7 +672,15 @@ impl Editor {
                     previous,
                     sample,
                 } if load_id == self.load_generation => {
-                    ErrorScope::Calibrate(load_id).finish_busy(&mut self.busy);
+                    let scope = ErrorScope::Calibrate(load_id);
+                    if self.cancelled_op == Some(scope) {
+                        self.cancelled_op = None;
+                        continue;
+                    }
+                    scope.finish_busy(&mut self.busy);
+                    if self.busy.is_none() {
+                        self.busy_activity = None;
+                    }
                     if previous == self.edits && revision == self.history.revision() {
                         self.edits.scene.illuminant =
                             crate::calibration::Illuminant::Custom { xy: sample.xy };
@@ -455,7 +709,7 @@ impl Editor {
                 {
                     self.saved = edits;
                     self.autosave.in_flight = None;
-                    if self.busy.is_none() {
+                    if self.busy.is_none() && self.export_activity.is_none() {
                         self.status = "Edits saved".into();
                     }
                     if self.close_after_save && !self.dirty() {
@@ -474,7 +728,15 @@ impl Editor {
                     fills,
                     replace,
                 } if load_id == self.load_generation => {
-                    ErrorScope::Generate(load_id).finish_busy(&mut self.busy);
+                    let scope = ErrorScope::Generate(load_id);
+                    if self.cancelled_op == Some(scope) {
+                        self.cancelled_op = None;
+                        continue;
+                    }
+                    scope.finish_busy(&mut self.busy);
+                    if self.busy.is_none() {
+                        self.busy_activity = None;
+                    }
                     if revision == self.history.revision()
                         && *previous == self.edits
                         && crate::synthesis::recipe_hash(&self.edits).ok().as_ref()
@@ -501,18 +763,55 @@ impl Editor {
                                 .into();
                     }
                 }
-                Reply::Exported { load_id, path } if self.busy == Some(Busy::Export(load_id)) => {
-                    self.busy = None;
-                    self.status = format!(
-                        "Exported {}",
-                        path.file_name().unwrap_or_default().to_string_lossy()
-                    );
+                Reply::Exported { load_id, path }
+                    if self.busy == Some(Busy::Export(load_id))
+                        || self
+                            .export_activity
+                            .as_ref()
+                            .is_some_and(|e| e.id == load_id) =>
+                {
+                    if self.busy == Some(Busy::Export(load_id)) {
+                        self.busy = None;
+                        self.busy_activity = None;
+                    }
+                    if self
+                        .export_activity
+                        .as_ref()
+                        .is_some_and(|e| e.id == load_id)
+                    {
+                        self.export_activity = None;
+                    }
+                    if self.busy.is_none() {
+                        self.status = format!(
+                            "Exported {}",
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        );
+                    }
                 }
                 Reply::Error { scope, message }
                     if scope.applies(self.load_generation, self.generation) =>
                 {
+                    if self.cancelled_op == Some(scope) {
+                        self.cancelled_op = None;
+                        continue;
+                    }
                     self.error = Some(message);
                     scope.finish_busy(&mut self.busy);
+                    if self
+                        .busy_activity
+                        .as_ref()
+                        .is_some_and(|t| t.scope == scope)
+                    {
+                        self.busy_activity = None;
+                    }
+                    if let ErrorScope::Export(id) = scope
+                        && self.export_activity.as_ref().is_some_and(|e| e.id == id)
+                    {
+                        self.export_activity = None;
+                    }
+                    if scope == ErrorScope::Preview(self.generation) {
+                        self.preview_flight = None;
+                    }
                     if self.busy.is_none() {
                         self.status = match scope {
                             ErrorScope::Load(_) => "Could not open photo",

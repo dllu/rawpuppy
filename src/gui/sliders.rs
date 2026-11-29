@@ -75,6 +75,19 @@ pub(super) fn linear_slider(
     parameter_slider(ui, value, track, numeric, label, suffix, TrackScale::Linear)
 }
 
+fn inferred_reset(track: &RangeInclusive<f32>, label: &str, suffix: &str) -> Option<f32> {
+    if suffix == " K" || label == "Field of view" {
+        return None;
+    }
+    if suffix == "×" && track.contains(&1.) {
+        return Some(1.);
+    }
+    if track.contains(&0.) {
+        return Some(0.);
+    }
+    None
+}
+
 pub(super) fn parameter_slider(
     ui: &mut egui::Ui,
     value: &mut f32,
@@ -83,6 +96,21 @@ pub(super) fn parameter_slider(
     label: &str,
     suffix: &str,
     scale: TrackScale,
+) -> egui::Response {
+    let reset = inferred_reset(&track, label, suffix);
+    parameter_slider_with_reset(ui, value, track, numeric, label, suffix, scale, reset)
+}
+
+#[expect(clippy::too_many_arguments)]
+pub(super) fn parameter_slider_with_reset(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    track: RangeInclusive<f32>,
+    numeric: RangeInclusive<f32>,
+    label: &str,
+    suffix: &str,
+    scale: TrackScale,
+    reset: Option<f32>,
 ) -> egui::Response {
     ui.push_id(label, |ui| {
         ui.scope(|ui| {
@@ -98,9 +126,30 @@ pub(super) fn parameter_slider(
             } else {
                 step.unwrap_or(span / 500.)
             };
+            let modified = reset.is_some_and(|default| (*value - default).abs() > 1e-4);
+            let mut reset_clicked = false;
             let numeric = ui
                 .horizontal(|ui| {
-                    ui.label(label);
+                    let label_widget =
+                        egui::Label::new(egui::RichText::new(label).color(if modified {
+                            Color32::from_rgb(232, 235, 240)
+                        } else {
+                            ui.visuals().text_color()
+                        }))
+                        .sense(egui::Sense::click());
+                    let label_resp = ui.add(label_widget);
+                    if reset.is_some() {
+                        if label_resp.double_clicked() {
+                            reset_clicked = true;
+                        }
+                        label_resp.on_hover_text("Double-click to reset");
+                    }
+                    if modified {
+                        let (dot, _) =
+                            ui.allocate_exact_size(Vec2::new(6., 10.), egui::Sense::hover());
+                        ui.painter()
+                            .circle_filled(dot.center(), 2.5, ACCENT.gamma_multiply(0.9));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let input = egui::DragValue::new(value)
                             .speed(speed)
@@ -148,15 +197,20 @@ pub(super) fn parameter_slider(
             } else {
                 control
             };
-            let track = ui.add(control);
+            let track_resp = ui.add(control);
+            if let Some(default) = reset
+                && (reset_clicked || track_resp.double_clicked())
+            {
+                *value = default;
+            }
             if matches!(scale, TrackScale::FineCenter) {
-                let center = Pos2::new(track.rect.center().x, track.rect.bottom() - 5.);
+                let center = Pos2::new(track_resp.rect.center().x, track_resp.rect.bottom() - 5.);
                 ui.painter().line_segment(
                     [center, center + Vec2::new(0., 4.)],
                     egui::Stroke::new(1., ui.visuals().weak_text_color()),
                 );
             }
-            track.union(numeric)
+            track_resp.union(numeric)
         })
         .inner
     })

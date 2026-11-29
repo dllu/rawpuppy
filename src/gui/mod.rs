@@ -12,13 +12,15 @@ use anyhow::{Result, ensure};
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use raw_window_handle::HasWindowHandle;
 use std::{
+    collections::VecDeque,
     path::PathBuf,
-    sync::{Arc, mpsc},
+    sync::{Arc, atomic::AtomicBool, mpsc},
     time::Instant,
 };
 
 const ACCENT: Color32 = Color32::from_rgb(225, 150, 100);
 
+mod activity;
 mod adjustments;
 mod agx;
 mod autosave;
@@ -43,7 +45,9 @@ mod worker;
 use canvas::primary_stroke;
 use canvas::{BrushStroke, Tool};
 use curve::curve_editor;
-use worker::{Busy, ErrorScope, PreviewPixels, Reply, Work, worker};
+#[cfg(test)]
+use worker::worker;
+use worker::{Busy, ErrorScope, PreviewPixels, Reply, Work, export_worker, worker_with_progress};
 #[cfg(debug_assertions)]
 mod probe;
 use histogram::Histogram;
@@ -52,6 +56,18 @@ use history::History;
 enum Pending {
     Close,
     Open(PathBuf),
+}
+
+pub(super) enum DialogResult {
+    OpenPhoto(Option<PathBuf>),
+    ExportPhoto {
+        original: PathBuf,
+        image: Arc<SensorImage>,
+        edits: Box<Edits>,
+        space: OutputSpace,
+        destination: Option<PathBuf>,
+    },
+    DisplayProfile(Option<PathBuf>),
 }
 
 pub fn run(
@@ -92,6 +108,12 @@ struct Editor {
     probe_photo_rect: Option<Rect>,
     tx: mpsc::Sender<Work>,
     save_tx: mpsc::Sender<Work>,
+    export_tx: mpsc::Sender<Work>,
+    progress_rx: mpsc::Receiver<activity::ProgressUpdate>,
+    dialog_tx: mpsc::Sender<DialogResult>,
+    dialog_rx: mpsc::Receiver<DialogResult>,
+    dialog_open: bool,
+    worker_cancel: Arc<AtomicBool>,
     autosave: autosave::Autosave,
     rx: mpsc::Receiver<Reply>,
     image: Option<Arc<SensorImage>>,
@@ -100,15 +122,28 @@ struct Editor {
     saved: Edits,
     history: History,
     texture: Option<egui::TextureHandle>,
+    checkerboard: Option<egui::TextureHandle>,
     hdr_texture: Option<Arc<display::hdr::Texture>>,
     presentation: Option<eframe::egui_wgpu::RenderState>,
     hdr_requested: bool,
     hdr_white_scale: Option<f32>,
     histogram: Option<Histogram>,
     generation: u64,
+    min_preview_generation: u64,
+    displayed_generation: u64,
+    preview_requests: VecDeque<(u64, bool)>,
+    preview_flight: Option<activity::PreviewFlight>,
+    last_interaction: f64,
+    refine_due: Option<f64>,
     load_generation: u64,
+    export_generation: u64,
     preview_pending: bool,
     busy: Option<Busy>,
+    busy_activity: Option<activity::TaskActivity>,
+    cancelled_op: Option<ErrorScope>,
+    export_activity: Option<activity::ExportActivity>,
+    reconstruction_progress: Option<[usize; 2]>,
+    ai_stale_cache: Option<(u64, u64, bool)>,
     status: String,
     error: Option<String>,
     profile: Option<PathBuf>,
@@ -186,6 +221,8 @@ impl Editor {
         preferences::apply_style(&cc.egui_ctx, &preferences.config.ui);
         let (tx, work_rx) = mpsc::channel();
         let (reply_tx, rx) = mpsc::channel();
+        let (progress_tx, progress_rx) = mpsc::channel();
+        let (dialog_tx, dialog_rx) = mpsc::channel();
         let (display_tx, display_work_rx) = mpsc::channel::<display::Request>();
         let (display_reply_tx, display_rx) = mpsc::channel();
         let display_ctx = cc.egui_ctx.clone();
@@ -212,9 +249,36 @@ impl Editor {
             .name("sidecar-writer".into())
             .spawn(move || autosave::save_worker(save_rx, save_reply, save_ctx))
             .expect("Starting sidecar writer");
+        let (export_tx, export_rx) = mpsc::channel();
+        let export_reply = reply_tx.clone();
+        let export_progress = progress_tx.clone();
+        let export_ctx = ctx.clone();
+        std::thread::Builder::new()
+            .name("photo-export-worker".into())
+            .spawn(move || {
+                export_worker(
+                    export_rx,
+                    export_reply,
+                    export_progress,
+                    export_ctx,
+                    backend,
+                )
+            })
+            .expect("Starting photo export worker");
+        let worker_cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel_ref = worker_cancel.clone();
         std::thread::Builder::new()
             .name("photo-worker".into())
-            .spawn(move || worker(work_rx, reply_tx, ctx, backend))
+            .spawn(move || {
+                worker_with_progress(
+                    work_rx,
+                    reply_tx,
+                    Some(progress_tx),
+                    Some(worker_cancel_ref),
+                    ctx,
+                    backend,
+                )
+            })
             .expect("Starting photo worker");
         let mut app = Self {
             preferences,
@@ -225,6 +289,12 @@ impl Editor {
             probe_photo_rect: None,
             tx,
             save_tx,
+            export_tx,
+            progress_rx,
+            dialog_tx,
+            dialog_rx,
+            dialog_open: false,
+            worker_cancel,
             autosave: Default::default(),
             rx,
             image: None,
@@ -233,6 +303,7 @@ impl Editor {
             saved: Edits::default(),
             history: History::default(),
             texture: None,
+            checkerboard: None,
             hdr_texture: None,
             presentation: cc.wgpu_render_state.clone(),
             hdr_requested,
@@ -247,9 +318,21 @@ impl Editor {
                 .map(|_| 1.),
             histogram: None,
             generation: 0,
+            min_preview_generation: 0,
+            displayed_generation: 0,
+            preview_requests: VecDeque::new(),
+            preview_flight: None,
+            last_interaction: -10.,
+            refine_due: None,
             load_generation: 0,
+            export_generation: 0,
             preview_pending: false,
             busy: None,
+            busy_activity: None,
+            cancelled_op: None,
+            export_activity: None,
+            reconstruction_progress: None,
+            ai_stale_cache: None,
             status: "Open a photograph to begin".into(),
             error: config_error,
             profile,
@@ -336,13 +419,13 @@ impl eframe::App for Editor {
             self.request_open(path);
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
-            self.choose_photo();
+            self.choose_photo(&ctx);
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
             self.save();
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E)) {
-            self.export();
+            self.export(&ctx);
         }
         if !ctx.text_edit_focused() {
             if ctx.input_mut(|i| {

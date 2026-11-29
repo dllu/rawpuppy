@@ -85,6 +85,10 @@ impl Editor {
         self.brush_stroke = BrushStroke::default();
         self.tool = tool;
         self.framing.panel_open = matches!(tool, Tool::Crop | Tool::Perspective | Tool::Straighten);
+        if self.framing.panel_open {
+            self.sidebar
+                .ensure_section_visible(controls::Section::Framing);
+        }
         if tool != Tool::View {
             self.set_compare(false);
         }
@@ -92,6 +96,7 @@ impl Editor {
             self.zoom = 1.;
             self.center = [0.5; 2];
             self.changed();
+            self.min_preview_generation = self.generation;
         }
     }
 
@@ -112,6 +117,7 @@ impl Editor {
             }
             self.compare = compare;
             self.changed();
+            self.min_preview_generation = self.generation;
         }
     }
 
@@ -141,6 +147,16 @@ impl Editor {
             })
         };
         if plain(egui::Key::Escape) {
+            if self.tool == Tool::View
+                && !self.compare
+                && self
+                    .busy_activity
+                    .as_ref()
+                    .is_some_and(|task| task.cancel.is_some())
+            {
+                self.cancel_busy_task();
+                return;
+            }
             self.set_compare(false);
             self.set_tool(Tool::View);
             return;
@@ -182,67 +198,102 @@ impl Editor {
 
     pub(super) fn canvas_toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(self.busy.is_none(), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (tool, label, hint) in [
-                        (Tool::View, "Pan", "Drag to pan · Esc exits any tool"),
-                        (Tool::Crop, "Crop", "Resize or move the crop · C"),
-                        (Tool::Straighten, "Straighten", "Draw a level line · S"),
-                        (
-                            Tool::Perspective,
-                            "Guides",
-                            "Draw or edit perspective guides · P",
-                        ),
-                    ] {
+            egui::Frame::new()
+                .fill(Color32::from_rgb(28, 30, 34))
+                .corner_radius(6.)
+                .inner_margin(egui::Margin::symmetric(4, 2))
+                .show(ui, |ui| {
+                    ui.add_enabled_ui(self.busy.is_none(), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.;
+                            for (tool, label, hint) in [
+                                (Tool::View, "Pan", "Drag to pan · Esc exits any tool"),
+                                (Tool::Crop, "Crop", "Resize or move the crop · C"),
+                                (Tool::Straighten, "Straighten", "Draw a level line · S"),
+                                (
+                                    Tool::Perspective,
+                                    "Guides",
+                                    "Draw or edit perspective guides · P",
+                                ),
+                            ] {
+                                if ui
+                                    .selectable_label(!self.compare && self.tool == tool, label)
+                                    .on_hover_text(hint)
+                                    .clicked()
+                                {
+                                    self.set_compare(false);
+                                    self.toggle_tool(tool);
+                                }
+                            }
+                        });
+                    });
+                });
+            ui.add_space(4.);
+            egui::Frame::new()
+                .fill(Color32::from_rgb(28, 30, 34))
+                .corner_radius(6.)
+                .inner_margin(egui::Margin::symmetric(4, 2))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
                         if ui
-                            .selectable_label(!self.compare && self.tool == tool, label)
-                            .on_hover_text(hint)
+                            .selectable_label(self.zoom <= 1.001, "Fit")
+                            .on_hover_text("Fit to screen · F")
                             .clicked()
                         {
-                            self.set_compare(false);
-                            self.toggle_tool(tool);
+                            self.zoom = 1.;
+                            self.center = [0.5; 2];
+                            self.changed();
                         }
-                    }
+                        let actual_percent =
+                            self.fit_scale * self.zoom * ui.ctx().pixels_per_point() * 100.;
+                        let is_actual = self.zoom > 1.001 && (actual_percent - 100.).abs() < 1.5;
+                        let zoom_label = if self.zoom <= 1.001 || is_actual {
+                            "100%".to_string()
+                        } else {
+                            format!("{actual_percent:.0}%")
+                        };
+                        if ui
+                            .selectable_label(is_actual, zoom_label)
+                            .on_hover_text("Actual pixels · 1")
+                            .clicked()
+                        {
+                            self.actual_pixels();
+                        }
+                    });
                 });
-            });
-            ui.separator();
-            if ui
-                .small_button("Fit")
-                .on_hover_text("Fit to screen · F")
-                .clicked()
-            {
-                self.zoom = 1.;
-                self.center = [0.5; 2];
-                self.changed();
-            }
-            if ui
-                .small_button("100%")
-                .on_hover_text("Actual pixels · 1")
-                .clicked()
-            {
-                self.actual_pixels();
-            }
-            if ui
-                .add_enabled(
-                    self.busy.is_none(),
-                    egui::Button::selectable(self.compare, "Before"),
-                )
-                .on_hover_text("Compare with the unedited tones · B")
-                .clicked()
-            {
-                self.set_compare(!self.compare);
-            }
-            ui.menu_button(
-                if self.framing.show_grid {
-                    "Grid: on"
-                } else {
-                    "Grid"
-                },
-                |ui| {
-                    self.grid_controls(ui);
-                },
-            );
+            ui.add_space(4.);
+            egui::Frame::new()
+                .fill(Color32::from_rgb(28, 30, 34))
+                .corner_radius(6.)
+                .inner_margin(egui::Margin::symmetric(4, 2))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        if ui
+                            .add_enabled(
+                                self.busy.is_none(),
+                                egui::Button::selectable(self.compare, "Before"),
+                            )
+                            .on_hover_text("Compare with the unedited tones · B")
+                            .clicked()
+                        {
+                            self.set_compare(!self.compare);
+                        }
+                        ui.menu_button(
+                            if self.framing.show_grid {
+                                "Grid · on"
+                            } else {
+                                "Grid"
+                            },
+                            |ui| {
+                                self.grid_controls(ui);
+                            },
+                        );
+                    });
+                });
         });
+        ui.add_space(4.);
         if self.compare || self.tool != Tool::View {
             self.canvas_mode_bar(ui);
         }
