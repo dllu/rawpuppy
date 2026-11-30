@@ -2,7 +2,7 @@
 use crate::{
     color::{self, OutputSpace},
     display,
-    edits::{Edits, LensEdits, LensMode, Reconstruction, Retouch, RetouchMode, ToneMapper},
+    edits::{Edits, LensEdits, LensMode, Retouch, RetouchMode, ToneMapper},
     export,
     input::SensorImage,
     render::{Backend, Renderer},

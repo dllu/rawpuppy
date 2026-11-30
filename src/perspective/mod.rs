@@ -6,7 +6,7 @@
 //! and homogeneous vanishing points, including points at infinity.
 use crate::{
     color,
-    edits::{Edits, GeometryEdits, Reconstruction, ToneMapper},
+    edits::{Edits, GeometryEdits, ToneMapper},
     input::{SensorImage, pixel_count},
     pipeline::Rendered,
     render::Renderer,
@@ -181,9 +181,6 @@ pub fn preview(
     analysis.geometry.shift = [0.; 2];
     analysis.geometry.scale = 1.;
     analysis.geometry.crop = [0., 0., 1., 1.];
-    analysis.raw.reconstruction = Reconstruction::Mhc;
-    analysis.raw.denoise = 0.;
-    analysis.raw.hot_pixels = true;
     analysis.display = Default::default();
     analysis.scene = Edits::for_image(&image).scene;
     analysis.detail = Default::default();
@@ -192,7 +189,6 @@ pub fn preview(
     let (width, height) = renderer.dimensions(image.clone(), &analysis, Some(1440))?;
     // Average four stratified scene-linear samples per analysis pixel. Sparse
     // single-site RAW previews alias masonry and move short edge orientations.
-    // This stays bounded and never reconstructs a full-resolution intermediate.
     let mut preview = renderer.render_region(
         image.clone(),
         &analysis,

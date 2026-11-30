@@ -6,13 +6,7 @@ use rawpuppy::{
 };
 
 fn camera(rgb: [f32; 3]) -> SensorImage {
-    let mut source = SensorImage::from_rgb(17, 19, vec![0.; 17 * 19 * 3]).unwrap();
-    let cfa = rawler::CFA::new("RGGB");
-    source.data = (0..17 * 19)
-        .map(|i| rgb[cfa.color_at(i / 17, i % 17)])
-        .collect();
-    source.cpp = 1;
-    source.cfa = Some(cfa);
+    let mut source = SensorImage::from_rgb(17, 19, rgb.repeat(17 * 19)).unwrap();
     source.raw_integer = true;
     source.metadata.as_shot = [2., 1., 1.5];
     source

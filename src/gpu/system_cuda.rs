@@ -2,7 +2,7 @@
 use super::{ShaderArguments, View, kernel, output_tile_dimensions, output_tile_pixels};
 use crate::synthesis::ResolvedLayer;
 use crate::{
-    edits::{Edits, RawEdits, ToneMapper},
+    edits::{Edits, ToneMapper},
     input::{SensorImage, pixel_count},
     pipeline::{Pipeline, Rendered},
 };
@@ -22,26 +22,17 @@ use cudarc::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
     marker::PhantomData,
     mem::{ManuallyDrop, MaybeUninit},
     sync::Arc,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Program {
-    Prepare,
-    Render(bool),
-}
-
 pub struct SystemCuda {
     client: ComputeClient<CudaRuntime>,
     context: Arc<CudaContext>,
     stream: Arc<CudaStream>,
-    functions: HashMap<Program, CudaFunction>,
+    function: Option<CudaFunction>,
     source: Option<Arc<SensorImage>>,
-    prepared: Option<Vec<f32>>,
-    preparation: RawEdits,
     lattice_advised: bool,
     layer_atlas: super::synthesis::Atlas,
 }
@@ -222,17 +213,15 @@ impl SystemCuda {
             client: CudaRuntime::client(&Default::default()),
             context,
             stream,
-            functions: HashMap::new(),
+            function: None,
             source: None,
-            prepared: None,
-            preparation: RawEdits::default(),
             lattice_advised: false,
             layer_atlas: Default::default(),
         }))
     }
 
-    fn function(&mut self, program: Program) -> Result<CudaFunction> {
-        if let Some(function) = self.functions.get(&program) {
+    fn function(&mut self) -> Result<CudaFunction> {
+        if let Some(function) = &self.function {
             return Ok(function.clone());
         }
         let client = self.client.clone();
@@ -244,30 +233,18 @@ impl SystemCuda {
             .spawn(move || -> Result<CudaFunction> {
                 let settings = KernelSettings::default().cube_dim(CubeDim::new_1d(256));
                 let arg = ArrayCompilationArg { inplace: None };
-                let (source, entry, shared) = match program {
-                    Program::Prepare => compile(kernel::prepare::Prepare::<CudaRuntime>::new(
-                        settings,
-                        client,
-                        arg.clone(),
-                        arg.clone(),
-                        arg.clone(),
-                        arg,
-                    )),
-                    Program::Render(mosaic) => compile(kernel::render::Render::<CudaRuntime>::new(
-                        settings,
-                        client,
-                        arg.clone(),
-                        arg.clone(),
-                        arg.clone(),
-                        arg.clone(),
-                        arg.clone(),
-                        arg.clone(),
-                        arg.clone(),
-                        arg,
-                        mosaic,
-                        false,
-                    )),
-                }?;
+                let (source, entry, shared) = compile(kernel::render::Render::<CudaRuntime>::new(
+                    settings,
+                    client,
+                    arg.clone(),
+                    arg.clone(),
+                    arg.clone(),
+                    arg.clone(),
+                    arg.clone(),
+                    arg.clone(),
+                    arg.clone(),
+                    arg,
+                ))?;
                 ensure!(
                     shared == 0,
                     "System-memory photo kernels must not use dynamic shared memory"
@@ -300,12 +277,12 @@ impl SystemCuda {
             })?
             .join()
             .map_err(|_| anyhow::anyhow!("CUDA system-memory compiler panicked"))??;
-        self.functions.insert(program, function.clone());
+        self.function = Some(function.clone());
         Ok(function)
     }
 
-    fn launch(&mut self, program: Program, arrays: &[HostArray<'_>], work: usize) -> Result<()> {
-        let function = self.function(program)?;
+    fn launch(&mut self, arrays: &[HostArray<'_>], work: usize) -> Result<()> {
+        let function = self.function()?;
         let mut info = InfoBuilder::default();
         for array in arrays {
             info.metadata.register_array(
@@ -355,13 +332,6 @@ impl SystemCuda {
             tile_bytes,
         } = view;
         ensure!(
-            image
-                .cfa
-                .as_ref()
-                .is_none_or(|c| c.width == 2 && c.height == 2),
-            "GPU reconstruction supports Bayer and RGB; use CPU for X-Trans"
-        );
-        ensure!(
             image.data.len() <= u32::MAX as usize
                 && image.metadata.sensor_width < i32::MAX as usize
                 && image.metadata.sensor_height < i32::MAX as usize,
@@ -391,30 +361,8 @@ impl SystemCuda {
             u32::MAX as usize * 4,
         )?;
         if self.source.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &image)) {
-            self.prepared = None;
             self.source = Some(image.clone());
             advise_owned(&image.data, true);
-        }
-        let mosaic = image.cfa.is_some();
-        if mosaic && (edits.raw.hot_pixels || edits.raw.denoise > 0.) {
-            if self.prepared.is_none() || self.preparation != edits.raw {
-                let mut prepared = uninitialized::<f32>(image.data.len())?;
-                self.launch(
-                    Program::Prepare,
-                    &[
-                        HostArray::read(&image.data),
-                        HostArray::read(&dims),
-                        HostArray::read(&params),
-                        HostArray::write(&mut prepared, 1),
-                    ],
-                    image.data.len(),
-                )?;
-                // SAFETY: prepare writes every sensor element and completed successfully.
-                self.prepared = Some(unsafe { initialized(prepared) });
-                self.preparation = edits.raw.clone();
-            }
-        } else {
-            self.prepared = None;
         }
         let tile_pixels = output_tile_pixels(tile_bytes)?;
         let uses_lattice =
@@ -438,12 +386,9 @@ impl SystemCuda {
                     "Output tile exceeds GPU addressing; use CPU"
                 );
                 output_tile_dimensions(&mut dims, width, height, start, tile_count);
-                let prepared = self.prepared.take();
-                let source = prepared.as_deref().unwrap_or(&image.data);
                 let result = self.launch(
-                    Program::Render(mosaic),
                     &[
-                        HostArray::read(source),
+                        HostArray::read(&image.data),
                         HostArray::read(&dims),
                         HostArray::read(&params),
                         HostArray::read(atlas.data()),
@@ -454,7 +399,6 @@ impl SystemCuda {
                     ],
                     tile_count,
                 );
-                self.prepared = prepared;
                 result?;
             }
             Ok(())

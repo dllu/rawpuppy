@@ -174,7 +174,7 @@ impl GeneratedFill {
             "Invalid synthesis edge blend"
         );
         ensure!(
-            self.source_color_revision <= 3,
+            self.source_color_revision & !crate::input::NATIVE_CORPUS_REVISION <= 3,
             "Unsupported source color decoding revision"
         );
         ensure!(
@@ -215,6 +215,7 @@ impl GeneratedFill {
 pub struct Layers {
     original: PathBuf,
     source_hash: Option<String>,
+    color_revision: Option<u32>,
     loaded: HashMap<String, Arc<Rendered>>,
 }
 
@@ -277,6 +278,7 @@ impl Layers {
         Self {
             original,
             source_hash: None,
+            color_revision: None,
             loaded: HashMap::new(),
         }
     }
@@ -376,7 +378,12 @@ impl Layers {
         }
         let recipe = recipe_hash(edits)?;
         let source = self.source_hash()?.to_owned();
-        let color_revision = crate::input::color_revision(&self.original)?;
+        let color_revision = match self.color_revision {
+            Some(revision) => revision,
+            None => *self
+                .color_revision
+                .insert(crate::input::color_revision(&self.original)?),
+        };
         for fill in &edits.display.synthesis {
             fill.validate()?;
             ensure!(
@@ -385,7 +392,7 @@ impl Layers {
             );
             ensure!(
                 fill.source_color_revision == color_revision,
-                "Generated fills need regeneration after updated HDR color decoding"
+                "Generated fills need regeneration after source decoding or reconstruction changed"
             );
             ensure!(
                 fill.recipe_sha256 == recipe,

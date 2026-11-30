@@ -2,3 +2,5 @@
 __pycache__/
 
 /.local-fixtures/
+/runtime/*.egg-info/
+/runtime/build/

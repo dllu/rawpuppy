@@ -257,7 +257,9 @@ fn london_roof_is_reachable_above_the_original_frame() {
     crop::after_perspective(&image, &previous, &mut geometry, None).unwrap();
     let mut expanded = previous;
     expanded.geometry = geometry;
-    let pipeline = rawpuppy::pipeline::Pipeline::compile(&image, &expanded).unwrap();
+    let prepared =
+        rawpuppy::corpus::reconstruct(&image, false, image.metadata.iso.unwrap_or(100)).unwrap();
+    let pipeline = rawpuppy::pipeline::Pipeline::compile(&prepared, &expanded).unwrap();
     let forward = rawpuppy::color::inverse(pipeline.geometry.homography).unwrap();
     // The top of the left rooftop pavilion in the lens-corrected source.
     let corrected = rawpuppy::color::apply(forward, [0.29, 0.052, 1.]);

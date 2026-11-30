@@ -79,6 +79,10 @@ pub(super) enum Work {
     },
 }
 pub(super) enum Reply {
+    Reconstruction {
+        id: u64,
+        tiles: [usize; 2],
+    },
     Opened {
         id: u64,
         path: PathBuf,
@@ -95,7 +99,6 @@ pub(super) enum Reply {
         elapsed: f64,
         backend: String,
         managed_display: bool,
-        reconstruction_progress: Option<[usize; 2]>,
     },
     Saved {
         load_id: u64,
@@ -246,7 +249,6 @@ pub(super) fn worker_with_progress(
     let mut renderer = Renderer::new(backend);
     let mut perspective = crate::perspective::Engine::default();
     let mut display_encoder = display::Encoder::default();
-    let mut last_preview = None;
     let mut overview_cache = None;
     let report_progress = |scope: ErrorScope, stage: String, fraction: Option<f32>| {
         if let Some(progress_tx) = &progress_tx {
@@ -263,33 +265,13 @@ pub(super) fn worker_with_progress(
             .as_ref()
             .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
     };
-    loop {
-        let mut work = if renderer.reconstruction_pending() {
-            match rx.recv_timeout(std::time::Duration::from_millis(100)) {
-                Ok(work) => work,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let Some(work) = last_preview.clone() else {
-                        continue;
-                    };
-                    work
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-        } else {
-            match rx.recv() {
-                Ok(work) => work,
-                Err(_) => break,
-            }
-        };
+    while let Ok(mut work) = rx.recv() {
         // Coalesce only preview requests; durable save/export operations are always executed.
         while matches!(work, Work::Render { .. }) {
             match rx.try_recv() {
                 Ok(next) => work = next,
                 Err(_) => break,
             }
-        }
-        if matches!(work, Work::Render { .. }) {
-            last_preview = Some(work.clone());
         }
         let scope = work.error_scope();
         let destination = match &work {
@@ -299,8 +281,6 @@ pub(super) fn worker_with_progress(
         };
         let result: Result<Reply> = (|| match work {
             Work::Open { id, path, defaults } => {
-                renderer.cancel_reconstruction();
-                last_preview = None;
                 overview_cache = None;
                 report_progress(scope, "Decoding sensor data…".into(), None);
                 let image = Arc::new(SensorImage::open(&path)?);
@@ -331,13 +311,16 @@ pub(super) fn worker_with_progress(
                     fill.recipe_sha256 == hash
                         && fill.source_color_revision == image.metadata.color_revision
                 });
-                let (rendered, reconstruction_progress) = renderer.render_preview_region(
+                let prepared = renderer.prepare_source_with_progress(
                     image.clone(),
                     &preview_edits,
-                    region,
-                    size[0],
-                    size[1],
+                    |tiles| {
+                        let _ = tx.send(Reply::Reconstruction { id, tiles });
+                        ctx.request_repaint();
+                    },
                 )?;
+                let rendered =
+                    renderer.render_region(prepared, &preview_edits, region, size[0], size[1])?;
                 let histogram = Histogram::from_pixels(&rendered.pixels);
                 let pixels = if hdr {
                     ensure!(
@@ -359,7 +342,6 @@ pub(super) fn worker_with_progress(
                         &preview_edits,
                         hash,
                         profile.as_ref(),
-                        reconstruction_progress.is_none(),
                     )
                     .ok()
                 });
@@ -373,7 +355,6 @@ pub(super) fn worker_with_progress(
                     elapsed: start.elapsed().as_secs_f64(),
                     backend,
                     managed_display: profile.is_none(),
-                    reconstruction_progress,
                 })
             }
             Work::Perspective {
@@ -460,6 +441,7 @@ pub(super) fn worker_with_progress(
                 region,
             } => {
                 report_progress(scope, "Sampling scene illuminant…".into(), None);
+                let image = renderer.prepare_source(image, &edits)?;
                 let sample = crate::calibration::estimate(&image, &edits, region)?;
                 Ok(Reply::Calibrated {
                     load_id,

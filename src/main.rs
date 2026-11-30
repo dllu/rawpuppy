@@ -2,7 +2,7 @@ use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 use rawpuppy::{
     color::OutputSpace,
-    edits::{Edits, Reconstruction},
+    edits::Edits,
     export,
     input::SensorImage,
     render::{Backend, Renderer},
@@ -69,16 +69,14 @@ enum Command {
         color_space: OutputSpace,
         #[arg(long)]
         overwrite: bool,
-        #[arg(long, value_enum)]
-        reconstruction: Option<Reconstruction>,
+        /// Override the camera ISO used for joint reconstruction.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        denoise_iso: Option<u32>,
     },
     /// Print a default JSON recipe for scripting.
     Recipe,
     /// Download and verify the recent Moebius scene inpainting checkpoint and VAE.
     FetchMoebius,
-    /// Install a verified, attributed joint reconstruction model in the local cache.
-    #[cfg(feature = "raw-ml")]
-    InstallRawModel { directory: PathBuf },
     /// Generate non-destructive Moebius layers for painted regions or geometric corners.
     #[cfg(feature = "moebius")]
     Inpaint {
@@ -201,7 +199,7 @@ fn main() -> Result<()> {
             max_edge,
             color_space,
             overwrite,
-            reconstruction,
+            denoise_iso,
         } => {
             let original = input.canonicalize()?;
             ensure!(
@@ -218,8 +216,8 @@ fn main() -> Result<()> {
                 sidecar::load_for_default(&input, Edits::for_image(&image))?
             };
             edits.scene.exposure += exposure;
-            if let Some(method) = reconstruction {
-                edits.raw.reconstruction = method;
+            if denoise_iso.is_some() {
+                edits.raw.denoise_iso = denoise_iso;
             }
             let mut renderer = Renderer::new(cli.backend);
             renderer.set_document(input.clone());
@@ -240,11 +238,6 @@ fn main() -> Result<()> {
         }
         Command::Recipe => println!("{}", serde_json::to_string_pretty(&Edits::default())?),
         Command::FetchMoebius => println!("{}", rawpuppy::models::fetch_moebius()?.display()),
-        #[cfg(feature = "raw-ml")]
-        Command::InstallRawModel { directory } => println!(
-            "{}",
-            rawpuppy::models::install_raw_model(&directory)?.display()
-        ),
         #[cfg(feature = "moebius")]
         Command::Inpaint {
             input,

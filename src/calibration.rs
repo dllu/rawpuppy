@@ -192,8 +192,8 @@ pub struct Sample {
 }
 
 /// Mean scene XYZ (gray world / neutral patch). Region is in the corrected,
-/// cropped canvas, independent of zoom. Bounded sparse MHC samples avoid a full
-/// 100 MP reconstruction; dark, clipped and transparent samples are excluded.
+/// cropped canvas, independent of zoom. Analysis samples a bounded grid from the prepared camera RGB source
+/// and excludes dark, clipped and transparent pixels.
 pub fn estimate(image: &SensorImage, edits: &Edits, region: [f32; 4]) -> Result<Sample> {
     ensure!(
         region.iter().all(|v| v.is_finite())
@@ -210,7 +210,6 @@ pub fn estimate(image: &SensorImage, edits: &Edits, region: [f32; 4]) -> Result<
         .camera_to_xyz
         .context("No camera illuminant profile is available")?;
     let mut analysis = edits.clone();
-    analysis.raw.reconstruction = image.reconstruction;
     analysis.display.retouch.clear();
     analysis.display.synthesis.clear();
     let pipeline = crate::pipeline::Pipeline::compile(image, &analysis)?;

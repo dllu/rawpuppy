@@ -1,6 +1,6 @@
 //! Backend selection, conservative CPU fallback, and one rendering interface for CLI and GUI.
 use crate::{
-    edits::{Edits, Reconstruction},
+    edits::Edits,
     input::SensorImage,
     pipeline::{Pipeline, Rendered},
 };
@@ -37,12 +37,7 @@ pub struct Renderer {
     layers: Option<crate::synthesis::Layers>,
     #[cfg(feature = "moebius")]
     moebius: Option<crate::moebius::Moebius>,
-    #[cfg(feature = "raw-ml")]
-    raw_service: Option<crate::raw_background::Service>,
-    #[cfg(feature = "raw-ml")]
-    raw_job: Option<crate::raw_background::Job>,
-    #[cfg(feature = "raw-ml")]
-    reconstructed: Option<(Arc<SensorImage>, bool, Arc<SensorImage>)>,
+    reconstructed: Option<(std::sync::Weak<SensorImage>, bool, u32, Arc<SensorImage>)>,
 }
 impl Renderer {
     pub fn new(backend: Backend) -> Self {
@@ -63,11 +58,6 @@ impl Renderer {
             layers: None,
             #[cfg(feature = "moebius")]
             moebius: None,
-            #[cfg(feature = "raw-ml")]
-            raw_service: None,
-            #[cfg(feature = "raw-ml")]
-            raw_job: None,
-            #[cfg(feature = "raw-ml")]
             reconstructed: None,
         }
     }
@@ -78,50 +68,38 @@ impl Renderer {
     pub fn layers_on_gpu(&self) -> bool {
         self.layers_on_gpu
     }
-    fn prepare_source(
+    pub fn prepare_source(
         &mut self,
         image: Arc<SensorImage>,
         edits: &Edits,
     ) -> Result<Arc<SensorImage>> {
-        if image.reconstruction == Reconstruction::RawNindV1 {
-            anyhow::ensure!(
-                edits.raw.reconstruction == image.reconstruction,
-                "Prepared reconstruction and recipe disagree"
-            );
+        self.prepare_source_with_progress(image, edits, |_| {})
+    }
+    pub(crate) fn prepare_source_with_progress(
+        &mut self,
+        image: Arc<SensorImage>,
+        edits: &Edits,
+        progress: impl FnMut([usize; 2]),
+    ) -> Result<Arc<SensorImage>> {
+        if image.cfa.is_none() {
             return Ok(image);
         }
-        #[cfg(feature = "raw-ml")]
-        if self
-            .reconstructed
-            .as_ref()
-            .is_some_and(|(original, _, _)| !Arc::ptr_eq(original, &image))
+        let iso = edits.raw.denoise_iso.or(image.metadata.iso).unwrap_or(100);
+        let hot = edits.raw.hot_pixels;
+        let source = Arc::downgrade(&image);
+        if let Some((original, previous_hot, previous_iso, prepared)) = &self.reconstructed
+            && original.ptr_eq(&source)
+            && *previous_hot == hot
+            && *previous_iso == iso
         {
-            self.reconstructed = None;
+            return Ok(prepared.clone());
         }
-        if edits.raw.reconstruction == Reconstruction::Mhc {
-            #[cfg(feature = "raw-ml")]
-            {
-                self.raw_job = None;
-            }
-            return Ok(image);
-        }
-        #[cfg(feature = "raw-ml")]
-        {
-            if let Some((original, hot, prepared)) = &self.reconstructed
-                && Arc::ptr_eq(original, &image)
-                && *hot == edits.raw.hot_pixels
-            {
-                self.raw_job = None;
-                return Ok(prepared.clone());
-            }
-            self.request_raw_job(image.clone(), edits.raw.hot_pixels)?;
-            let job = self.raw_job.take().unwrap();
-            let prepared = job.wait()?;
-            self.reconstructed = Some((image, edits.raw.hot_pixels, prepared.clone()));
-            Ok(prepared)
-        }
-        #[cfg(not(feature = "raw-ml"))]
-        anyhow::bail!("This recipe uses joint AI reconstruction; build with the raw-ml feature")
+        self.reconstructed = None;
+        let prepared = Arc::new(crate::corpus::reconstruct_with_progress(
+            &image, hot, iso, progress,
+        )?);
+        self.reconstructed = Some((source, hot, iso, prepared.clone()));
+        Ok(prepared)
     }
     pub(crate) fn estimate_agx(
         &mut self,
@@ -133,118 +111,6 @@ impl Renderer {
         let image = self.prepare_source(image, edits)?;
         crate::agx::estimate(&image, edits, region, pick)
     }
-    #[cfg(feature = "raw-ml")]
-    fn request_raw_job(&mut self, image: Arc<SensorImage>, hot: bool) -> Result<()> {
-        if self
-            .raw_job
-            .as_ref()
-            .is_some_and(|job| job.matches(&image, hot))
-        {
-            return Ok(());
-        }
-        self.raw_job = None;
-        if self.raw_service.is_none() {
-            self.raw_service = Some(crate::raw_background::Service::open(
-                crate::models::raw_model_path()?,
-            )?);
-        }
-        self.raw_job = Some(self.raw_service.as_ref().unwrap().request(image, hot)?);
-        Ok(())
-    }
-    pub fn cancel_reconstruction(&mut self) {
-        #[cfg(feature = "raw-ml")]
-        {
-            self.raw_job = None;
-        }
-    }
-    pub fn reconstruction_pending(&self) -> bool {
-        #[cfg(feature = "raw-ml")]
-        {
-            self.raw_job.is_some()
-        }
-        #[cfg(not(feature = "raw-ml"))]
-        {
-            false
-        }
-    }
-
-    /// Standard preview while joint preparation runs; saved output never uses
-    /// this temporary path, and neural synthesis layers are withheld until ready.
-    pub fn render_preview_region(
-        &mut self,
-        image: Arc<SensorImage>,
-        edits: &Edits,
-        region: [f32; 4],
-        width: usize,
-        height: usize,
-    ) -> Result<(Rendered, Option<[usize; 2]>)> {
-        if image.reconstruction == Reconstruction::RawNindV1 {
-            self.cancel_reconstruction();
-            return Ok((
-                self.render_region(image, edits, region, width, height)?,
-                None,
-            ));
-        }
-        if edits.raw.reconstruction == Reconstruction::Mhc {
-            self.cancel_reconstruction();
-            return Ok((
-                self.render_region(image, edits, region, width, height)?,
-                None,
-            ));
-        }
-        #[cfg(feature = "raw-ml")]
-        {
-            if let Some((original, hot, prepared)) = &self.reconstructed
-                && Arc::ptr_eq(original, &image)
-                && *hot == edits.raw.hot_pixels
-            {
-                self.raw_job = None;
-                return Ok((
-                    self.render_region(prepared.clone(), edits, region, width, height)?,
-                    None,
-                ));
-            }
-            self.request_raw_job(image.clone(), edits.raw.hot_pixels)?;
-            let polled = self.raw_job.as_ref().unwrap().poll();
-            let prepared = match polled {
-                Ok(value) => value,
-                Err(error) => {
-                    self.raw_job = None;
-                    return Err(error);
-                }
-            };
-            if let Some(prepared) = prepared {
-                self.raw_job = None;
-                self.reconstructed = Some((image, edits.raw.hot_pixels, prepared.clone()));
-                return Ok((
-                    self.render_region(prepared, edits, region, width, height)?,
-                    None,
-                ));
-            }
-            let progress = self.raw_job.as_ref().unwrap().progress();
-            let mut temporary = edits.clone();
-            temporary.raw.reconstruction = Reconstruction::Mhc;
-            temporary.raw.denoise = 0.;
-            temporary.display.synthesis.clear();
-            let rendered = if temporary.detail.is_default() {
-                self.render_prepared_before_synthesis(image, &temporary, region, width, height)?
-            } else {
-                let m = &image.metadata;
-                let source = [
-                    ((m.width as f32 * temporary.geometry.crop[2]).round() as usize).max(1),
-                    ((m.height as f32 * temporary.geometry.crop[3]).round() as usize).max(1),
-                ];
-                let plan =
-                    crate::detail::Plan::new(&temporary.detail, region, [width, height], source)?;
-                crate::detail::render(&plan, region, width, height, |r, w, h| {
-                    self.render_prepared_before_synthesis(image.clone(), &temporary, r, w, h)
-                })?
-            };
-            Ok((rendered, Some(progress)))
-        }
-        #[cfg(not(feature = "raw-ml"))]
-        anyhow::bail!("This recipe uses joint AI reconstruction; build with the raw-ml feature")
-    }
     pub fn dimensions(
         &mut self,
         image: Arc<SensorImage>,
@@ -255,6 +121,7 @@ impl Renderer {
         Ok(Pipeline::compile(&image, edits)?.dimensions(max_edge))
     }
     pub fn set_document(&mut self, path: std::path::PathBuf) {
+        self.reconstructed = None;
         self.layers = Some(crate::synthesis::Layers::new(path));
     }
     fn layer_coverage<'a>(

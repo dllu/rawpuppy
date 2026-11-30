@@ -73,7 +73,7 @@ impl Editor {
             Module::Color => "Use this saturation for new photos.",
             Module::Detail => "Save sharpening and local contrast for new photos.",
             Module::Sensor => {
-                "Save hot-pixel correction, highlight recovery and denoising for new photos. Reconstruction is chosen per photo."
+                "Save hot-pixel correction, highlight recovery and conditioning ISO for new photos."
             }
         };
         let label = if matches!(module, Module::Color) {

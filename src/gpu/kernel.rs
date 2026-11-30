@@ -48,137 +48,12 @@ fn raw(input: &Array<f32>, d: &Array<u32>, x: i32, y: i32, c: u32) -> f32 {
 }
 
 #[cube]
-fn cfa(d: &Array<u32>, x: u32, y: u32) -> u32 {
-    d[12 + ((y % 2) * 2 + x % 2) as usize]
-}
-
-#[cube]
-fn hot_raw(input: &Array<f32>, d: &Array<u32>, x: i32, y: i32) -> f32 {
-    let center = raw(input, d, x, y, 0);
-    let mut value = center;
-    if d[16] != 0 && center > 0.02 {
-        let a = raw(input, d, x - 2, y, 0);
-        let b = raw(input, d, x + 2, y, 0);
-        let c = raw(input, d, x, y - 2, 0);
-        let e = raw(input, d, x, y + 2, 0);
-        let median = (a + b + c + e
-            - f32::min(f32::min(a, b), f32::min(c, e))
-            - f32::max(f32::max(a, b), f32::max(c, e)))
-            * 0.5;
-        if center > f32::max(median, 0.) * 4. + 0.02 {
-            value = median;
-        }
-    }
-    value
-}
-
-#[cube]
-fn clean(
-    input: &Array<f32>,
-    d: &Array<u32>,
-    p: &Array<f32>,
-    x: i32,
-    y: i32,
-    #[comptime] detail: bool,
-) -> f32 {
-    if !detail {
-        raw(input, d, x, y, 0)
-    } else {
-        let mut value = hot_raw(input, d, x, y);
-        if p[37] > 0. {
-            let channel = cfa(d, reflect(x, d[0]), reflect(y, d[1]));
-            let mut sum = value;
-            let mut weights = 1.;
-            for dy in -2i32..3i32 {
-                for dx in -2i32..3i32 {
-                    if dx != 0 || dy != 0 {
-                        let nx = reflect(x + dx, d[0]);
-                        let ny = reflect(y + dy, d[1]);
-                        if cfa(d, nx, ny) == channel {
-                            let v = hot_raw(input, d, x + dx, y + dy);
-                            let difference = (v - value) / p[37];
-                            let w = (-0.5 * difference * difference
-                                - 0.125 * (dx * dx + dy * dy) as f32)
-                                .exp();
-                            sum += w * v;
-                            weights += w;
-                        }
-                    }
-                }
-            }
-            value = sum / weights;
-        }
-        value
-    }
-}
-
-#[cube]
-fn reconstruct(
-    input: &Array<f32>,
-    d: &Array<u32>,
-    p: &Array<f32>,
-    x: i32,
-    y: i32,
-    #[comptime] mosaic: bool,
-    #[comptime] detail: bool,
-) -> Pixel {
-    if !mosaic {
-        Pixel {
-            r: raw(input, d, x, y, 0),
-            g: raw(input, d, x, y, 1),
-            b: raw(input, d, x, y, 2),
-            a: 1.,
-        }
-    } else {
-        let center = clean(input, d, p, x, y, detail);
-        let h1 = clean(input, d, p, x - 1, y, detail) + clean(input, d, p, x + 1, y, detail);
-        let v1 = clean(input, d, p, x, y - 1, detail) + clean(input, d, p, x, y + 1, detail);
-        let h2 = clean(input, d, p, x - 2, y, detail) + clean(input, d, p, x + 2, y, detail);
-        let v2 = clean(input, d, p, x, y - 2, detail) + clean(input, d, p, x, y + 2, detail);
-        let diagonals = clean(input, d, p, x - 1, y - 1, detail)
-            + clean(input, d, p, x + 1, y - 1, detail)
-            + clean(input, d, p, x - 1, y + 1, detail)
-            + clean(input, d, p, x + 1, y + 1, detail);
-        let xx = reflect(x, d[0]);
-        let yy = reflect(y, d[1]);
-        let channel = cfa(d, xx, yy);
-        if channel == 1 {
-            let horizontal = (5. * center + 4. * h1 - h2 - diagonals + 0.5 * v2) / 8.;
-            let vertical = (5. * center + 4. * v1 - v2 - diagonals + 0.5 * h2) / 8.;
-            if cfa(d, xx + 1, yy) == 0 {
-                Pixel {
-                    r: horizontal,
-                    g: center,
-                    b: vertical,
-                    a: 1.,
-                }
-            } else {
-                Pixel {
-                    r: vertical,
-                    g: center,
-                    b: horizontal,
-                    a: 1.,
-                }
-            }
-        } else {
-            let green = (4. * center + 2. * (h1 + v1) - h2 - v2) / 8.;
-            let opposite = (6. * center + 2. * diagonals - 1.5 * (h2 + v2)) / 8.;
-            if channel == 0 {
-                Pixel {
-                    r: center,
-                    g: green,
-                    b: opposite,
-                    a: 1.,
-                }
-            } else {
-                Pixel {
-                    r: opposite,
-                    g: green,
-                    b: center,
-                    a: 1.,
-                }
-            }
-        }
+fn rgb_at(input: &Array<f32>, d: &Array<u32>, x: i32, y: i32) -> Pixel {
+    Pixel {
+        r: raw(input, d, x, y, 0),
+        g: raw(input, d, x, y, 1),
+        b: raw(input, d, x, y, 2),
+        a: 1.,
     }
 }
 
@@ -195,15 +70,7 @@ fn blend(a: Pixel, b: Pixel, t: f32) -> Pixel {
 // CubeCL expands primitive comparisons; RangeInclusive::contains is not part of its DSL.
 #[allow(clippy::manual_range_contains)]
 #[cube]
-fn sensor(
-    input: &Array<f32>,
-    d: &Array<u32>,
-    p: &Array<f32>,
-    u: f32,
-    v: f32,
-    #[comptime] mosaic: bool,
-    #[comptime] detail: bool,
-) -> Pixel {
+fn sensor(input: &Array<f32>, d: &Array<u32>, u: f32, v: f32) -> Pixel {
     if u < 0. || u > 1. || v < 0. || v > 1. {
         zero()
     } else {
@@ -225,10 +92,10 @@ fn sensor(
         let iy = y.floor() as i32;
         let tx = x - ix as f32;
         let ty = y - iy as f32;
-        let a = reconstruct(input, d, p, ix, iy, mosaic, detail);
-        let b = reconstruct(input, d, p, ix + 1, iy, mosaic, detail);
-        let c = reconstruct(input, d, p, ix, iy + 1, mosaic, detail);
-        let e = reconstruct(input, d, p, ix + 1, iy + 1, mosaic, detail);
+        let a = rgb_at(input, d, ix, iy);
+        let b = rgb_at(input, d, ix + 1, iy);
+        let c = rgb_at(input, d, ix, iy + 1);
+        let e = rgb_at(input, d, ix + 1, iy + 1);
         blend(blend(a, b, tx), blend(c, e, tx), ty)
     }
 }
@@ -236,40 +103,17 @@ fn sensor(
 // CubeCL expressions use primitive comparisons, not std range methods.
 #[allow(clippy::manual_range_contains)]
 #[cube]
-fn clipping_at(
-    input: &Array<f32>,
-    d: &Array<u32>,
-    p: &Array<f32>,
-    x: i32,
-    y: i32,
-    #[comptime] mosaic: bool,
-    #[comptime] detail: bool,
-) -> u32 {
+fn clipping_at(input: &Array<f32>, d: &Array<u32>, x: i32, y: i32) -> u32 {
     if d[23] != 0 {
         let i = reflect(y, d[1]) * d[0] + reflect(x, d[0]);
         let word = u32::reinterpret(input[(d[24] + i / 4) as usize]);
         (word >> (3 * (i % 4))) & 7
     } else {
         let mut mask = 0u32;
-        if mosaic {
-            let left = x - (x & 1);
-            let top = y - (y & 1);
-            for dy in 0..2 {
-                for dx in 0..2 {
-                    let sx = left + dx;
-                    let sy = top + dy;
-                    let value = clean(input, d, p, sx, sy, detail);
-                    if value >= 0.98 && value <= 1. {
-                        mask |= 1 << cfa(d, reflect(sx, d[0]), reflect(sy, d[1]));
-                    }
-                }
-            }
-        } else {
-            for c in 0..3 {
-                let value = raw(input, d, x, y, c);
-                if value >= 0.98 && value <= 1. {
-                    mask |= 1 << c;
-                }
+        for c in 0..3 {
+            let value = raw(input, d, x, y, c);
+            if value >= 0.98 && value <= 1. {
+                mask |= 1 << c;
             }
         }
         mask
@@ -277,15 +121,7 @@ fn clipping_at(
 }
 
 #[cube]
-fn clipping_sensor(
-    input: &Array<f32>,
-    d: &Array<u32>,
-    p: &Array<f32>,
-    u: f32,
-    v: f32,
-    #[comptime] mosaic: bool,
-    #[comptime] detail: bool,
-) -> Pixel {
+fn clipping_sensor(input: &Array<f32>, d: &Array<u32>, u: f32, v: f32) -> Pixel {
     let mut sx = u;
     let mut sy = v;
     if d[7] != 0 {
@@ -304,10 +140,10 @@ fn clipping_sensor(
     let fy = d[4] as f32 + sy * d[6] as f32 - 0.5;
     let tx = fx - x as f32;
     let ty = fy - y as f32;
-    let a = clip_pixel(clipping_at(input, d, p, x, y, mosaic, detail));
-    let b = clip_pixel(clipping_at(input, d, p, x + 1, y, mosaic, detail));
-    let c = clip_pixel(clipping_at(input, d, p, x, y + 1, mosaic, detail));
-    let e = clip_pixel(clipping_at(input, d, p, x + 1, y + 1, mosaic, detail));
+    let a = clip_pixel(clipping_at(input, d, x, y));
+    let b = clip_pixel(clipping_at(input, d, x + 1, y));
+    let c = clip_pixel(clipping_at(input, d, x, y + 1));
+    let e = clip_pixel(clipping_at(input, d, x + 1, y + 1));
     blend(blend(a, b, tx), blend(c, e, tx), ty)
 }
 
@@ -623,24 +459,22 @@ fn base(
     agx_lattice: &Array<f32>,
     u: f32,
     v: f32,
-    #[comptime] mosaic: bool,
-    #[comptime] detail: bool,
 ) -> Pixel {
     let map = geometry(p, u, v, 1);
     if map.a == 0. {
         zero()
     } else {
-        let mut rgb = sensor(input, d, p, map.r, map.g, mosaic, detail);
+        let mut rgb = sensor(input, d, map.r, map.g);
 
         if p[25] != 0. || p[69] != 0. {
             let point = geometry(p, u, v, 0);
-            let red = sensor(input, d, p, point.r, point.g, mosaic, detail);
+            let red = sensor(input, d, point.r, point.g);
             rgb.a *= red.a;
             rgb.r = red.r;
         }
         if p[26] != 0. || p[69] != 0. {
             let point = geometry(p, u, v, 2);
-            let blue = sensor(input, d, p, point.r, point.g, mosaic, detail);
+            let blue = sensor(input, d, point.r, point.g);
             rgb.a *= blue.a;
             rgb.b = blue.b;
         }
@@ -648,14 +482,14 @@ fn base(
             zero()
         } else {
             if d[21] != 0 && d[22] != 0 && f32::max(rgb.r, f32::max(rgb.g, rgb.b)) >= 0.98 {
-                let mut mask = clipping_sensor(input, d, p, map.r, map.g, mosaic, detail);
+                let mut mask = clipping_sensor(input, d, map.r, map.g);
                 if p[25] != 0. || p[69] != 0. {
                     let point = geometry(p, u, v, 0);
-                    mask.r = clipping_sensor(input, d, p, point.r, point.g, mosaic, detail).r;
+                    mask.r = clipping_sensor(input, d, point.r, point.g).r;
                 }
                 if p[26] != 0. || p[69] != 0. {
                     let point = geometry(p, u, v, 2);
-                    mask.b = clipping_sensor(input, d, p, point.r, point.g, mosaic, detail).b;
+                    mask.b = clipping_sensor(input, d, point.r, point.g).b;
                 }
                 rgb = recover_highlights(rgb, mask, p);
             }
@@ -842,21 +676,6 @@ fn compose_layers(
 }
 
 #[cube(launch_unchecked)]
-pub fn prepare(input: &Array<f32>, d: &Array<u32>, p: &Array<f32>, output: &mut Array<f32>) {
-    let i = ABSOLUTE_POS;
-    if i < input.len() {
-        output[i] = clean(
-            input,
-            d,
-            p,
-            (i % d[0] as usize) as i32,
-            (i / d[0] as usize) as i32,
-            true,
-        );
-    }
-}
-
-#[cube(launch_unchecked)]
 pub fn render(
     input: &Array<f32>,
     d: &Array<u32>,
@@ -866,8 +685,6 @@ pub fn render(
     layer_info: &Array<f32>,
     index: &Array<u32>,
     output: &mut Array<f32>,
-    #[comptime] mosaic: bool,
-    #[comptime] detail: bool,
 ) {
     let pixel = ABSOLUTE_POS as u32;
     if pixel >= d[27] {
@@ -888,7 +705,7 @@ pub fn render(
     };
     let u = fma(p[47], x as f32 + 0.5, p[45]);
     let v = fma(p[48], y as f32 + 0.5, p[46]);
-    let mut rgb = base(input, d, p, agx_lattice, u, v, mosaic, detail);
+    let mut rgb = base(input, d, p, agx_lattice, u, v);
     let cx = bounded((u * 64.).floor(), 0., 63.) as usize;
     let cy = bounded((v * 64.).floor(), 0., 63.) as usize;
     let cell = cy * 64 + cx;
@@ -913,8 +730,6 @@ pub fn render(
                 agx_lattice,
                 u + p[brush] - p[brush + 2],
                 v + p[brush + 1] - p[brush + 3],
-                mosaic,
-                detail,
             );
             if replacement.a != 0. {
                 replacement.r += p[brush + 7];

@@ -91,7 +91,9 @@ impl Default for DetailDefaults {
 #[serde(default, deny_unknown_fields)]
 pub struct SensorDefaults {
     pub hot_pixels: bool,
-    pub denoise: f32,
+    pub denoise_iso: Option<u32>,
+    #[serde(default, rename = "denoise", skip_serializing)]
+    legacy_denoise: f32,
     /// Omitted means use the image-aware default (on for integer RAW input).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recover_highlights: Option<bool>,
@@ -131,7 +133,7 @@ impl ModuleDefaults {
             local_contrast: self.detail.local_contrast,
         };
         edits.raw.hot_pixels = self.sensor.hot_pixels;
-        edits.raw.denoise = self.sensor.denoise;
+        edits.raw.denoise_iso = self.sensor.denoise_iso;
         if let Some(enabled) = self.sensor.recover_highlights {
             edits.raw.recover_highlights = enabled;
         }
@@ -156,7 +158,8 @@ impl ModuleDefaults {
             Module::Sensor => {
                 self.sensor = SensorDefaults {
                     hot_pixels: edits.raw.hot_pixels,
-                    denoise: edits.raw.denoise,
+                    denoise_iso: edits.raw.denoise_iso,
+                    legacy_denoise: 0.,
                     recover_highlights: Some(edits.raw.recover_highlights),
                 }
             }
@@ -198,6 +201,10 @@ impl Config {
         ensure!(
             (300. ..=720.).contains(&self.ui.sidebar_width),
             "Sidebar width must be between 300 and 720 points"
+        );
+        ensure!(
+            (0.0..=1.0).contains(&self.defaults.sensor.legacy_denoise),
+            "Invalid historical sensor strength"
         );
         let mut edits = Edits::default();
         self.defaults.apply(&mut edits);

@@ -11,8 +11,8 @@ Recovery runs in camera RGB after demosaicing/channel geometry and before camera
 calibration, scalar scene gains and AgX. Near-ceiling sensor samples in [0.98, 1]
 identify affected channels. Values above nominal white remain intact. Mask coverage
 interpolates continuously through the sampling footprint, with separate red/blue
-maps for CA. It uses sensor-cleanup values in Standard reconstruction; learned
-reconstruction retains the original flags after hot-pixel cleanup.
+maps for CA. Native Corpus records these flags from the observed photosites after optional
+hot-pixel correction.
 
 Intact channels remain exact. The remaining white-balanced channels estimate
 clipped intensity; with no intact channel, a neutral estimate uses the largest
@@ -26,8 +26,8 @@ The original sensor stays immutable. Learned RGB appends four three-bit masks
 inside each normal float's mantissa, using about one extra byte per pixel. The
 RGB prefix keeps its exact model/photometry values; the tail receives no gain.
 CPU and CUDA/Vulkan/Metal use the same layout, without an additional GPU storage
-binding or duplicated sensor allocation. Tests exercise actual prepared RawNIND
-graphs, signed/above-white values, original clipping provenance and CPU/GPU parity.
+binding or duplicated sensor allocation. Tests cover Native Corpus reconstruction, signed and above-white values,
+clipping provenance and CPU/GPU composition.
 
 On two inspected GFX examples, recovery removed lavender from the selected bright
 window and pavement areas while preserving inspected shadow samples. A wide

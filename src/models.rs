@@ -18,7 +18,9 @@ pub const MOEBIUS_VAE_CONFIG_SHA256: &str =
     "caeb94d8607dbd24acd13719c6823e2525509de8a21eb6b56cf93d5267c04694";
 
 pub fn cache_dir() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("XDG_CACHE_HOME") {
+    if let Some(path) = std::env::var_os("XDG_CACHE_HOME")
+        && Path::new(&path).is_absolute()
+    {
         return Ok(PathBuf::from(path).join("rawpuppy"));
     }
     #[cfg(target_os = "windows")]
@@ -32,36 +34,6 @@ pub fn cache_dir() -> Result<PathBuf> {
     #[cfg(not(target_os = "macos"))]
     let root = PathBuf::from(home).join(".cache");
     Ok(root.join("rawpuppy"))
-}
-pub fn raw_model_path() -> Result<PathBuf> {
-    Ok(cache_dir()?.join("models/rawnind/torchscript-v2"))
-}
-
-#[cfg(feature = "raw-ml")]
-pub fn install_raw_model(directory: &Path) -> Result<PathBuf> {
-    crate::raw_ml::BayerModel::open(directory, crate::ml_runtime::InferenceDevice::Cpu)?;
-    ensure!(
-        directory.join("NOTICE.txt").is_file(),
-        "The model needs its attribution notice"
-    );
-    let destination = raw_model_path()?;
-    if destination.exists() {
-        crate::raw_ml::BayerModel::open(&destination, crate::ml_runtime::InferenceDevice::Cpu)?;
-        ensure!(
-            sha256(&directory.join("bayer.pt"))? == sha256(&destination.join("bayer.pt"))?,
-            "A different prepared graph is already installed"
-        );
-        return Ok(destination);
-    }
-    let parent = destination.parent().context("Missing model cache parent")?;
-    fs::create_dir_all(parent)?;
-    let temporary = tempfile::tempdir_in(parent)?;
-    for name in ["bayer.pt", "manifest.json", "NOTICE.txt"] {
-        fs::copy(directory.join(name), temporary.path().join(name))?;
-    }
-    crate::raw_ml::BayerModel::open(temporary.path(), crate::ml_runtime::InferenceDevice::Cpu)?;
-    fs::rename(temporary.path(), &destination)?;
-    Ok(destination)
 }
 pub fn sha256(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path)?;

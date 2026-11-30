@@ -40,7 +40,6 @@ pub(super) struct CachedThumbnail {
     detail: DetailEdits,
     fills: Vec<GeneratedFill>,
     profile: Option<[u8; 32]>,
-    prepared: bool,
     thumbnail: Arc<Thumbnail>,
 }
 
@@ -55,7 +54,6 @@ impl CachedThumbnail {
         edits: &Edits,
         recipe: String,
         profile: Option<&display::Icc>,
-        prepared: bool,
     ) -> Result<Arc<Thumbnail>> {
         let identity = Arc::downgrade(&source);
         let profile_digest = profile.map(|icc| icc.digest);
@@ -66,11 +64,10 @@ impl CachedThumbnail {
             && entry.detail == edits.detail
             && entry.fills == edits.display.synthesis
             && entry.profile == profile_digest
-            && entry.prepared == prepared
         {
             return Ok(entry.thumbnail.clone());
         }
-        let (rendered, progress) = renderer.render_preview_region(
+        let rendered = renderer.render_region(
             source,
             edits,
             relative_region(edits.geometry.crop, view.frame),
@@ -87,7 +84,6 @@ impl CachedThumbnail {
             detail: edits.detail.clone(),
             fills: edits.display.synthesis.clone(),
             profile: profile_digest,
-            prepared: progress.is_none(),
             thumbnail: thumbnail.clone(),
         });
         Ok(thumbnail)

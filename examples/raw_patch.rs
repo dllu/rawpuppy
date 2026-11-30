@@ -10,8 +10,8 @@ struct Args {
     output: PathBuf,
     #[arg(long, num_args = 4, default_values_t = [0usize, 0, 512, 512])]
     crop: Vec<usize>,
-    #[arg(long, default_value_t = 0.)]
-    denoise: f32,
+    #[arg(long)]
+    denoise_iso: Option<u32>,
     #[arg(long)]
     hot_pixels: bool,
 }
@@ -40,10 +40,6 @@ fn main() -> Result<()> {
     ensure!(
         *width > 0 && *height > 0 && width % 32 == 0 && height % 32 == 0,
         "Comparison patches must have nonzero dimensions divisible by 32"
-    );
-    ensure!(
-        args.denoise.is_finite() && args.denoise >= 0.,
-        "Invalid sensor denoise standard deviation"
     );
     // Align the comparison context to RGGB without changing the decoded source.
     let (rx, ry) = (0..2)
@@ -80,13 +76,19 @@ fn main() -> Result<()> {
     )?;
     let edits = RawEdits {
         hot_pixels: args.hot_pixels,
-        denoise: args.denoise,
+        denoise_iso: args.denoise_iso,
         ..Default::default()
     };
+    let developed = rawpuppy::corpus::reconstruct(
+        &source,
+        args.hot_pixels,
+        args.denoise_iso.or(source.metadata.iso).unwrap_or(100),
+    )?;
     for yy in y..y + height {
         for xx in x..x + width {
             mosaic.push(source.data[yy * source.metadata.sensor_width + xx]);
-            reconstructed.extend(source.reconstruct(xx as isize, yy as isize, &edits));
+            let i = 3 * (yy * source.metadata.sensor_width + xx);
+            reconstructed.extend_from_slice(&developed.data[i..i + 3]);
         }
     }
     if let Some(parent) = args.output.parent() {
@@ -94,7 +96,7 @@ fn main() -> Result<()> {
     }
     std::fs::create_dir(&args.output)?;
     write_floats(&args.output.join("mosaic.f32"), &mosaic)?;
-    write_floats(&args.output.join("mhc.f32"), &reconstructed)?;
+    write_floats(&args.output.join("corpus.f32"), &reconstructed)?;
     let gain = std::array::from_fn(|i| {
         std::array::from_fn(|j| {
             if i == j {
@@ -129,7 +131,7 @@ fn main() -> Result<()> {
         "raw_edits": edits,
         "camera_to_linear_srgb_with_as_shot": to_working,
         "mosaic_sha256": models::sha256(&args.output.join("mosaic.f32"))?,
-        "mhc_sha256": models::sha256(&args.output.join("mhc.f32"))?,
+        "corpus_sha256": models::sha256(&args.output.join("corpus.f32"))?,
     });
     std::fs::write(
         args.output.join("metadata.json"),

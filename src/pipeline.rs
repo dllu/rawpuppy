@@ -11,8 +11,7 @@ use rayon::prelude::*;
 pub const MODULE_ORDER: &[&str] = &[
     "sensor normalization",
     "hot pixel correction",
-    "sensor denoising",
-    "demosaicing",
+    "joint Bayer demosaicing and denoising",
     "chromatic aberration / lens distortion / pinhole perspective / rotation / crop",
     "vignetting / graduated density / exposure",
     "color calibration",
@@ -49,7 +48,7 @@ impl<'a> Pipeline<'a> {
     pub fn compile(source: &'a SensorImage, edits: &'a Edits) -> Result<Self> {
         edits.validate()?;
         ensure!(
-            source.reconstruction == edits.raw.reconstruction,
+            source.cfa.is_none(),
             "Joint reconstruction needs its prepared camera RGB source"
         );
         let geometry = Geometry::for_image(source, edits)?;

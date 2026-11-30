@@ -151,7 +151,6 @@ fn zooming_out_keeps_a_rendered_subregion_at_its_image_position() {
             elapsed: 0.,
             backend: "fixture".into(),
             managed_display: true,
-            reconstruction_progress: None,
         })
         .unwrap();
     app.poll(&ctx);

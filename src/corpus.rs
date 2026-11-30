@@ -1,0 +1,350 @@
+//! Native Corpus reconstructs normalized photosites once, before color and geometry.
+use crate::input::{SensorImage, pixel_count};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File},
+    io::{BufRead, BufReader, Read, Write},
+    net::{Ipv4Addr, TcpStream},
+    path::Path,
+    process::{Command, Stdio},
+    time::{Duration, SystemTime},
+};
+
+// Increment with any change to inference, packing, or the on-disk representation.
+const RELEASE: &str = "native-corpus-100k-v1";
+const DIGEST_LEN: usize = 32;
+const IMAGE_BUDGET: u64 = 12 * 1024 * 1024 * 1024;
+
+#[derive(Serialize)]
+struct Parameters {
+    sensor: [usize; 2],
+    origin: [usize; 2],
+    active: [usize; 2],
+    colors: [usize; 4],
+    iso: u32,
+    hot: bool,
+    integer: bool,
+    wb: [f32; 3],
+    matrix: [[f32; 3]; 3],
+}
+
+#[derive(Serialize, Deserialize)]
+struct Endpoint {
+    port: u16,
+    token: String,
+}
+
+fn connection(endpoint: &Endpoint) -> Result<BufReader<TcpStream>> {
+    let mut socket = TcpStream::connect_timeout(
+        &(Ipv4Addr::LOCALHOST, endpoint.port).into(),
+        Duration::from_secs(2),
+    )?;
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    writeln!(socket, "{}", endpoint.token)?;
+    let mut reader = BufReader::new(socket);
+    let mut ready = String::new();
+    (&mut reader).take(16).read_line(&mut ready)?;
+    ensure!(ready == "ready\n", "Inference service handshake failed");
+    reader.get_ref().set_read_timeout(None)?;
+    Ok(reader)
+}
+
+fn worker(root: &Path) -> Result<BufReader<TcpStream>> {
+    let endpoint_file = root.join("endpoint.json");
+    if let Ok(bytes) = fs::read(&endpoint_file)
+        && let Ok(endpoint) = serde_json::from_slice(&bytes)
+        && let Ok(reader) = connection(&endpoint)
+    {
+        return Ok(reader);
+    }
+    let install = root.parent().context("Missing runtime directory")?;
+    let python = install.join(if cfg!(windows) {
+        "venv/Scripts/python.exe"
+    } else {
+        "venv/bin/python"
+    });
+    let log = File::create(root.join("worker.log"))?;
+    let mut command = Command::new(&python);
+    command
+        .args(["-I", "-m", "rawpuppy_corpus.worker"])
+        .arg(root)
+        .env("HF_HUB_OFFLINE", "1")
+        .env("HF_HUB_CACHE", install.join("hub"))
+        .env("OPENBLAS_NUM_THREADS", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(log));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    if std::env::var_os("LIBTORCH").is_some() || std::env::var_os("LIBTORCH_USE_PYTORCH").is_some()
+    {
+        // The synthesis runtime may use a different Torch/CUDA ABI.
+        command
+            .env_remove("LD_LIBRARY_PATH")
+            .env_remove("DYLD_LIBRARY_PATH");
+    }
+    let mut child = command.spawn().with_context(|| {
+        format!(
+            "Starting Native Corpus at {}. Run python3 tools/install_corpus.py once",
+            python.display()
+        )
+    })?;
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().context("Missing worker stdout")?)
+        .take(1024)
+        .read_line(&mut line)?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    let endpoint: Endpoint = serde_json::from_str(&line).with_context(|| {
+        format!(
+            "Native Corpus could not start. See {}",
+            root.join("worker.log").display()
+        )
+    })?;
+    let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+    serde_json::to_writer(&mut tmp, &endpoint)?;
+    tmp.persist(endpoint_file)?;
+    connection(&endpoint)
+}
+
+fn infer(
+    root: &Path,
+    job: &Path,
+    parameters: &Parameters,
+    progress: &mut impl FnMut([usize; 2]),
+) -> Result<()> {
+    let mut reader = worker(root)?;
+    #[derive(Serialize)]
+    struct Request<'a> {
+        job: &'a Path,
+        #[serde(flatten)]
+        params: &'a Parameters,
+    }
+    serde_json::to_writer(
+        reader.get_mut(),
+        &Request {
+            job,
+            params: parameters,
+        },
+    )?;
+    reader.get_mut().write_all(b"\n")?;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        (&mut reader).take(65536).read_line(&mut line)?;
+        let reply: serde_json::Value = serde_json::from_str(&line).with_context(|| {
+            format!(
+                "Native Corpus stopped. See {}",
+                root.join("worker.log").display()
+            )
+        })?;
+        if let Some(tiles) = reply.get("tiles") {
+            progress(serde_json::from_value(tiles.clone())?);
+            continue;
+        }
+        if let Some(error) = reply.get("error") {
+            bail!("Native Corpus inference: {error}")
+        }
+        let backend = reply["backend"]
+            .as_str()
+            .context("Invalid Native Corpus response")?;
+        eprintln!("Native Corpus · {backend}");
+        return Ok(());
+    }
+}
+
+fn read_pixels(file: &mut File, count: usize) -> Result<(Vec<f32>, blake3::Hash)> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(count)?;
+    #[cfg(feature = "cuda")]
+    crate::gpu::advise_sensor_allocation(data.spare_capacity_mut());
+    data.resize(count, 0.);
+    file.read_exact(bytemuck::cast_slice_mut(&mut data))?;
+    let digest = blake3::Hasher::new()
+        .update_rayon(bytemuck::cast_slice(&data))
+        .finalize();
+    Ok((data, digest))
+}
+
+fn cached(path: &Path, count: usize) -> Option<Vec<f32>> {
+    let mut file = File::open(path).ok()?;
+    if file.metadata().ok()?.len() != (count.checked_mul(4)?.checked_add(DIGEST_LEN)?) as u64 {
+        return None;
+    }
+    let (data, digest) = read_pixels(&mut file, count).ok()?;
+    let mut expected = [0; DIGEST_LEN];
+    file.read_exact(&mut expected).ok()?;
+    if expected != *digest.as_bytes() {
+        return None;
+    }
+    let _ = file.set_modified(SystemTime::now());
+    Some(data)
+}
+
+fn prune(root: &Path, keep: &Path) -> Result<()> {
+    let mut entries = Vec::new();
+    let mut total = 0u64;
+    for item in fs::read_dir(root)? {
+        let item = item?;
+        let path = item.path();
+        if item.file_name().to_string_lossy().starts_with("job-")
+            && item.file_type()?.is_dir()
+            && item.metadata()?.modified()?.elapsed().unwrap_or_default()
+                > Duration::from_secs(86400)
+        {
+            let _ = fs::remove_dir_all(&path);
+        }
+        if path.extension().is_none_or(|ext| ext != "rgb") {
+            continue;
+        }
+        let meta = item.metadata()?;
+        total = total.saturating_add(meta.len());
+        if path != keep {
+            entries.push((meta.modified()?, path, meta.len()));
+        }
+    }
+    entries.sort_unstable();
+    for (_, path, size) in entries {
+        if total <= IMAGE_BUDGET {
+            break;
+        }
+        if fs::remove_file(path).is_ok() {
+            total -= size;
+        }
+    }
+    Ok(())
+}
+
+pub fn reconstruct(source: &SensorImage, hot: bool, iso: u32) -> Result<SensorImage> {
+    reconstruct_with_progress(source, hot, iso, |_| {})
+}
+pub(crate) fn reconstruct_with_progress(
+    source: &SensorImage,
+    hot: bool,
+    iso: u32,
+    mut progress: impl FnMut([usize; 2]),
+) -> Result<SensorImage> {
+    let cfa = source.cfa.as_ref().context("Missing Bayer pattern")?;
+    ensure!(
+        source.cpp == 1 && cfa.width == 2 && cfa.height == 2,
+        "Native Corpus requires 2×2 Bayer RAW"
+    );
+    let sensor = [source.metadata.sensor_width, source.metadata.sensor_height];
+    let count = pixel_count(sensor[0], sensor[1], 1)?;
+    let rgb = pixel_count(sensor[0], sensor[1], 3)?;
+    let size = rgb
+        .checked_add(if source.raw_integer {
+            count.div_ceil(4)
+        } else {
+            0
+        })
+        .context("Clipping provenance overflow")?;
+    ensure!(
+        source.data.len() == count
+            && iso > 0
+            && (0..2).all(|i| source.active[i] >= 2
+                && source.origin[i]
+                    .checked_add(source.active[i])
+                    .is_some_and(|n| n <= sensor[i])),
+        "Invalid sensor dimensions or conditioning ISO"
+    );
+    let params = Parameters {
+        sensor,
+        origin: source.origin,
+        active: source.active,
+        colors: std::array::from_fn(|i| cfa.color_at(i / 2, i % 2)),
+        iso,
+        hot,
+        integer: source.raw_integer,
+        wb: source.metadata.as_shot,
+        matrix: source.metadata.camera_to_working,
+    };
+    ensure!(
+        matches!(
+            params.colors,
+            [0, 1, 1, 2] | [2, 1, 1, 0] | [1, 0, 2, 1] | [1, 2, 0, 1]
+        ),
+        "Unsupported Bayer pattern"
+    );
+    let root = crate::models::cache_dir()?.join("corpus").join(RELEASE);
+    let profile = fs::read(root.join("profile.json"))
+        .context("Native Corpus has not been prepared. Run python3 tools/install_corpus.py once")?;
+    let mut hash = blake3::Hasher::new();
+    hash.update(RELEASE.as_bytes())
+        .update(&profile)
+        .update(&serde_json::to_vec(&params)?)
+        .update_rayon(bytemuck::cast_slice(&source.data));
+    progress([0, 0]);
+    let entry = root.join(format!("{}.rgb", hash.finalize().to_hex()));
+    let data = if let Some(data) = cached(&entry, size) {
+        data
+    } else {
+        // A killed editor releases this OS lock. Recheck after waiting for another editor.
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join("inference.lock"))?;
+        lock.lock()?;
+        if let Some(data) = cached(&entry, size) {
+            data
+        } else {
+            let job = tempfile::Builder::new().prefix("job-").tempdir_in(&root)?;
+            fs::write(job.path().join("bayer"), bytemuck::cast_slice(&source.data))?;
+            infer(&root, job.path(), &params, &mut progress)?;
+            let result = job.path().join("rgb");
+            let mut file = File::options().read(true).append(true).open(&result)?;
+            ensure!(
+                file.metadata()?.len() == (size as u64) * 4,
+                "Incomplete Native Corpus output"
+            );
+            let (data, digest) = read_pixels(&mut file, size)?;
+            file.write_all(digest.as_bytes())?;
+            drop(file);
+            if entry.exists() {
+                fs::remove_file(&entry)?;
+            }
+            fs::rename(result, &entry)?;
+            let _ = prune(&root, &entry);
+            data
+        }
+    };
+    Ok(SensorImage {
+        metadata: source.metadata.clone(),
+        data,
+        cfa: None,
+        cpp: 3,
+        origin: source.origin,
+        active: source.active,
+        orientation: source.orientation,
+        raw_integer: source.raw_integer,
+        clipping_offset: source.raw_integer.then_some(rgb),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncated_or_corrupted_cache_entries_are_rejected() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("entry.rgb");
+        let samples = [-0.25f32, 0.125, 2.];
+        let mut bytes = bytemuck::cast_slice(&samples).to_vec();
+        bytes.extend_from_slice(blake3::hash(&bytes).as_bytes());
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(cached(&path, 3).unwrap(), samples);
+        bytes[0] ^= 1;
+        fs::write(&path, &bytes).unwrap();
+        assert!(cached(&path, 3).is_none());
+        fs::write(&path, &bytes[..12]).unwrap();
+        assert!(cached(&path, 3).is_none());
+    }
+}

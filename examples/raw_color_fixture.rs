@@ -455,7 +455,9 @@ fn main() -> Result<()> {
         let source = SensorImage::open(&path)?;
         let mut edits = Edits::default();
         edits.tone.mapper = ToneMapper::Linear;
-        let output = Pipeline::compile(&source, &edits)?.render(None)?;
+        let prepared =
+            rawpuppy::corpus::reconstruct(&source, false, source.metadata.iso.unwrap_or(100))?;
+        let output = Pipeline::compile(&prepared, &edits)?.render(None)?;
         let reference = args
             .reference_dir
             .as_ref()
@@ -601,38 +603,8 @@ mod tests {
         let source = wide_raw_control(&path);
         let input_hash = models::sha256(&path).unwrap();
         let sensor_hash = sha2::Sha256::digest(bytemuck::cast_slice(&source.data));
-        let mut edits = Edits::default();
-        edits.tone.mapper = ToneMapper::Linear;
-        let uncorrected = source.reconstruct(HOT[0] as isize, HOT[1] as isize, &edits.raw);
-        assert_eq!(uncorrected[0], 1.);
-        edits.raw.hot_pixels = true;
-        let row = Pipeline::compile(&source, &edits)
-            .unwrap()
-            .render_region(wide_row_region(), WIDE[0], 1)
-            .unwrap();
-        let mut checked = 0;
-        for (x, pixel) in row.pixels.iter().enumerate() {
-            let patch = x * 3 / WIDE[0];
-            let start = (patch * WIDE[0]).div_ceil(3);
-            let end = ((patch + 1) * WIDE[0]).div_ceil(3);
-            // MHC and bilinear interpolation can mix colors at patch boundaries.
-            if x < start + 3 || x + 3 >= end {
-                continue;
-            }
-            let expected = COLORS[3 + patch].map(|v| {
-                ((f32::from(BLACK) + v * f32::from(WHITE - BLACK)).round() - f32::from(BLACK))
-                    / f32::from(WHITE - BLACK)
-            });
-            for c in 0..3 {
-                assert!(
-                    (pixel[c] - expected[c]).abs() < 0.000005,
-                    "Wide RAW mismatch at x={x}: {pixel:?} vs {expected:?}"
-                );
-            }
-            assert_eq!(pixel[3], 1.);
-            checked += 1;
-        }
-        assert_eq!(checked, WIDE[0] - 18);
+        assert_eq!(source.hot_raw(HOT[0] as isize, HOT[1] as isize, false), 1.);
+        assert!(source.hot_raw(HOT[0] as isize, HOT[1] as isize, true) < 0.5);
         assert_eq!(models::sha256(&path).unwrap(), input_hash);
         assert_eq!(
             sha2::Sha256::digest(bytemuck::cast_slice(&source.data)),
@@ -643,19 +615,20 @@ mod tests {
     #[cfg(feature = "gpu")]
     #[test]
     #[ignore = "requires a working Vulkan/Metal/CUDA compute device"]
-    fn wide_dng_gpu_preserves_raw_coordinates_and_hot_pixel_cleanup() {
+    fn wide_prepared_rgb_gpu_preserves_absolute_coordinates() {
         use rawpuppy::gpu::{Backend, CudaMemoryMode, GpuRenderer};
-        use sha2::Digest;
         use std::sync::Arc;
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("wide-gpu.dng");
-        let source = Arc::new(wide_raw_control(&path));
-        let input_hash = models::sha256(&path).unwrap();
-        let sensor_hash = sha2::Sha256::digest(bytemuck::cast_slice(&source.data));
+        let mut pixels = vec![0.02; WIDE[0] * WIDE[1] * 3];
+        // A distinct landmark beyond 16-bit coordinates exercises the render kernel.
+        for y in 0..WIDE[1] {
+            for x in HOT[0] - 2..=HOT[0] + 2 {
+                pixels[3 * (y * WIDE[0] + x)] = 0.6;
+            }
+        }
+        let prepared = Arc::new(SensorImage::from_rgb(WIDE[0], WIDE[1], pixels).unwrap());
         let mut edits = Edits::default();
         edits.tone.mapper = ToneMapper::Linear;
-        edits.raw.hot_pixels = true;
-        let expected = Pipeline::compile(&source, &edits)
+        let expected = Pipeline::compile(&prepared, &edits)
             .unwrap()
             .render_region(wide_row_region(), WIDE[0], 1)
             .unwrap();
@@ -677,7 +650,7 @@ mod tests {
         for (backend, memory) in modes {
             let mut gpu = GpuRenderer::with_cuda_memory(backend, memory).unwrap();
             let actual = gpu
-                .render_region(source.clone(), &edits, wide_row_region(), WIDE[0], 1)
+                .render_region(prepared.clone(), &edits, wide_row_region(), WIDE[0], 1)
                 .unwrap();
             assert_eq!((actual.width, actual.height), (WIDE[0], 1));
             assert_eq!(actual.pixels.len(), expected.pixels.len());
@@ -690,17 +663,8 @@ mod tests {
                 assert_eq!(a[3], b[3]);
             }
             assert!(max_error < 0.0003, "{} mismatch {max_error}", gpu.name());
-            assert!((actual.pixels[HOT[0]][0] - 0.02).abs() < 0.0001);
-            eprintln!(
-                "{}: 100003-pixel RAW row and hot pixel at x=70000 passed; max CPU error {max_error:.8}",
-                gpu.name()
-            );
+            assert!((actual.pixels[HOT[0]][0] - 0.6).abs() < 0.0001);
         }
-        assert_eq!(models::sha256(&path).unwrap(), input_hash);
-        assert_eq!(
-            sha2::Sha256::digest(bytemuck::cast_slice(&source.data)),
-            sensor_hash
-        );
     }
 
     #[test]
@@ -771,8 +735,14 @@ mod tests {
                     .zip(expected.into_iter().flatten())
                     .all(|(a, b)| (a - b).abs() < 0.00005)
             );
-            assert_eq!(source.metadata.color_revision, 3);
-            assert_eq!(rawpuppy::input::color_revision(&path).unwrap(), 3);
+            assert_eq!(
+                source.metadata.color_revision,
+                rawpuppy::input::NATIVE_CORPUS_REVISION | 3
+            );
+            assert_eq!(
+                rawpuppy::input::color_revision(&path).unwrap(),
+                rawpuppy::input::NATIVE_CORPUS_REVISION | 3
+            );
             assert_eq!(models::sha256(&path).unwrap(), hash);
             let mut layers = rawpuppy::synthesis::Layers::new(path.clone());
             let image = rawpuppy::pipeline::Rendered {
@@ -806,7 +776,8 @@ mod tests {
                 });
             let mut frame = image;
             assert!(layers.apply(&edits, &mut frame, [0., 0., 1., 1.]).is_err());
-            edits.display.synthesis[0].source_color_revision = 3;
+            edits.display.synthesis[0].source_color_revision =
+                rawpuppy::input::NATIVE_CORPUS_REVISION | 3;
             edits.validate().unwrap();
             layers.apply(&edits, &mut frame, [0., 0., 1., 1.]).unwrap();
         }
@@ -942,8 +913,14 @@ mod tests {
                 .map(|(a, b)| (a - b).abs())
                 .fold(0., f32::max);
             assert!(max < 0.00004, "{name} matrix mismatch {max}");
-            assert_eq!(source.metadata.color_revision, 2);
-            assert_eq!(rawpuppy::input::color_revision(&path).unwrap(), 2);
+            assert_eq!(
+                source.metadata.color_revision,
+                rawpuppy::input::NATIVE_CORPUS_REVISION | 2
+            );
+            assert_eq!(
+                rawpuppy::input::color_revision(&path).unwrap(),
+                rawpuppy::input::NATIVE_CORPUS_REVISION | 2
+            );
             let mut layers = rawpuppy::synthesis::Layers::new(path.clone());
             let image = rawpuppy::pipeline::Rendered {
                 width: 1,
@@ -974,7 +951,8 @@ mod tests {
             edits.display.synthesis.push(fill);
             let mut frame = image;
             assert!(layers.apply(&edits, &mut frame, [0., 0., 1., 1.]).is_err());
-            edits.display.synthesis[0].source_color_revision = 2;
+            edits.display.synthesis[0].source_color_revision =
+                rawpuppy::input::NATIVE_CORPUS_REVISION | 2;
             edits.validate().unwrap();
             layers.apply(&edits, &mut frame, [0., 0., 1., 1.]).unwrap();
             assert_eq!(models::sha256(path.as_path()).unwrap(), hash);
@@ -1064,8 +1042,14 @@ mod tests {
                         "Extra calibration difference {max}, signature={signature_match}, forward={}",
                         fm.is_some()
                     );
-                    assert_eq!(source.metadata.color_revision, 1);
-                    assert_eq!(rawpuppy::input::color_revision(&path).unwrap(), 1);
+                    assert_eq!(
+                        source.metadata.color_revision,
+                        rawpuppy::input::NATIVE_CORPUS_REVISION | 1
+                    );
+                    assert_eq!(
+                        rawpuppy::input::color_revision(&path).unwrap(),
+                        rawpuppy::input::NATIVE_CORPUS_REVISION | 1
+                    );
                 }
             }
         }
@@ -1111,8 +1095,14 @@ mod tests {
                 .map(|(a, b)| (a - b).abs())
                 .fold(0., f32::max);
             assert!(max < 0.00003, "{name} calibration difference {max}");
-            assert_eq!(source.metadata.color_revision, 1);
-            assert_eq!(rawpuppy::input::color_revision(&path).unwrap(), 1);
+            assert_eq!(
+                source.metadata.color_revision,
+                rawpuppy::input::NATIVE_CORPUS_REVISION | 1
+            );
+            assert_eq!(
+                rawpuppy::input::color_revision(&path).unwrap(),
+                rawpuppy::input::NATIVE_CORPUS_REVISION | 1
+            );
             let mut edits = Edits::default();
             edits.tone.mapper = ToneMapper::Linear;
             let mut layers = rawpuppy::synthesis::Layers::new(path.clone());
@@ -1148,7 +1138,8 @@ mod tests {
                     .apply(&edits, &mut rendered, [0., 0., 1., 1.])
                     .is_err()
             );
-            edits.display.synthesis[0].source_color_revision = 1;
+            edits.display.synthesis[0].source_color_revision =
+                rawpuppy::input::NATIVE_CORPUS_REVISION | 1;
             layers
                 .apply(&edits, &mut rendered, [0., 0., 1., 1.])
                 .unwrap();
@@ -1182,24 +1173,21 @@ mod tests {
         }
         let mut edits = Edits::default();
         edits.tone.mapper = ToneMapper::Linear;
-        let pipeline = Pipeline::compile(&source, &edits).unwrap();
+        let cfa = source.cfa.as_ref().unwrap();
         for (i, rgb) in COLORS.iter().enumerate() {
             let x = i % 3 * BLOCK + BLOCK / 2;
             let y = i / 3 * BLOCK + BLOCK / 2;
-            let pixel = pipeline.sample([
-                (x as f32 + 0.5) / WIDTH as f32,
-                (y as f32 + 0.5) / HEIGHT as f32,
-            ]);
+
             for c in 0..3 {
                 let normalized = ((f32::from(BLACK) + rgb[c] * f32::from(WHITE - BLACK)).round()
                     - f32::from(BLACK))
                     / f32::from(WHITE - BLACK);
-                assert!(
-                    (pixel[c] - normalized * gains[c]).abs() < 0.000005,
-                    "patch {i}, channel {c}: {pixel:?}"
-                );
+                let (dx, dy) = [(0, 0), (0, 1), (1, 0), (1, 1)]
+                    .into_iter()
+                    .find(|(dx, dy)| cfa.color_at(y + dy, x + dx) == c)
+                    .unwrap();
+                assert!((source.data[(y + dy) * WIDTH + x + dx] - normalized).abs() < 0.000005);
             }
-            assert_eq!(pixel[3], 1.);
         }
         assert_eq!(models::sha256(&path).unwrap(), hash);
     }

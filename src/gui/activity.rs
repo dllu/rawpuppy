@@ -357,7 +357,7 @@ impl Editor {
             self.cancel_busy_task();
         }
 
-        // 2. Joint AI reconstruction progress (runs while editing continues on Standard preview)
+        // 2. Native Corpus tile progress.
         if let Some([done, total]) = self.reconstruction_progress {
             let pos = Pos2::new(area.right() - 14., area.top() + 14.);
             let fraction = (total > 0).then(|| done as f32 / total as f32);
@@ -377,9 +377,9 @@ impl Editor {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
                                     let text = if total == 0 {
-                                        "Preparing Joint AI…".into()
+                                        "Preparing Native Corpus…".into()
                                     } else {
-                                        format!("Joint AI · {done}/{total}")
+                                        format!("Native Corpus · {done}/{total}")
                                     };
                                     ui.label(egui::RichText::new(text).small().strong());
                                 });

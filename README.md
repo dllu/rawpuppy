@@ -33,7 +33,13 @@ Requires a recent stable Rust toolchain and Little CMS 2 development libraries
 (`liblcms2-dev` on Debian/Ubuntu; `brew install little-cms2` on macOS).
 Linux X11 windows also require `libxkbcommon-x11-0` at runtime.
 
+Bayer RAW editing uses the Native Corpus joint demosaicing and denoising model.
+Install uv, obtain access to its DINOv3 backbone, then run the one-time setup
+before opening a RAW. Setup selects the local accelerator and primes its plans.
+[Model setup and device support](docs/learned-reconstruction.md)
+
 ```sh
+python3 tools/install_corpus.py
 cargo build --release
 cargo run --release
 cargo run --release -- edit photo.raf
@@ -46,8 +52,7 @@ cargo run --release -- save edits.json photo.raf.rawpuppy.xmp
 cargo test
 ```
 
-To build and run with every feature enabled (CUDA, AI removal/corner filling,
-joint RAW reconstruction and SAM 3 architectural masks):
+To also build AI removal, corner filling and SAM 3 architectural masks, enable all features.
 
 ```sh
 # First configure matching LibTorch 2.13; see the setup links below.
@@ -55,9 +60,7 @@ cargo build --release --all-features
 cargo run --release --all-features -- edit photo.raf
 ```
 
-The AI tools also need prepared models: [Moebius](docs/moebius.md),
-[RAW reconstruction](docs/learned-reconstruction.md), and
-[SAM 3](docs/perspective-correction.md#optional-sam-3).
+These additional tools use [Moebius](docs/moebius.md) and [SAM 3](docs/perspective-correction.md#optional-sam-3).
 
 PNG/TIFF export is 16-bit; JPEG is 8-bit. `--color-space` selects sRGB,
 Display P3, Adobe RGB, Rec.2020, or linear sRGB, with embedded ICC profiles.
@@ -106,5 +109,5 @@ updates the editor's [TOML preferences](docs/preferences.md).
 
 The optional `moebius` feature adds native AI removal and corner filling, saved as
 non-destructive layers. See [runtime setup](docs/moebius.md) and [model evaluation](docs/inpainting-research.md).
-The optional `raw-ml` feature adds experimental joint AI Bayer reconstruction
-with a reusable editor/export cache; see [setup and validation](docs/learned-reconstruction.md).
+Bayer denoising uses camera ISO by default. Enable **Override denoising ISO** under **Sensor**
+or pass `export --denoise-iso 1600` to change the model’s noise assumption.

@@ -85,27 +85,25 @@ impl LensEdits {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct RawEdits {
-    #[serde(skip_serializing_if = "Reconstruction::is_standard")]
-    pub reconstruction: Reconstruction,
     pub hot_pixels: bool,
-    /// Standard deviation in normalized sensor units. Zero disables denoising.
-    pub denoise: f32,
+    /// Physical noise prior. None follows camera ISO.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub denoise_iso: Option<u32>,
+    // Preserve the historical recipe digest for RGB documents. Bayer layer
+    // provenance is independently versioned at decode.
+    #[serde(default, rename = "denoise", skip_serializing_if = "Option::is_none")]
+    #[doc(hidden)]
+    pub legacy_denoise: Option<f32>,
+    #[serde(
+        default,
+        rename = "reconstruction",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[doc(hidden)]
+    pub legacy_reconstruction: Option<String>,
     /// Missing in historical recipes, preserving their original pixels/hashes.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub recover_highlights: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum)]
-#[serde(rename_all = "snake_case")]
-pub enum Reconstruction {
-    #[default]
-    Mhc,
-    RawNindV1,
-}
-impl Reconstruction {
-    pub fn is_standard(&self) -> bool {
-        *self == Self::Mhc
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -423,8 +421,8 @@ impl Edits {
             "Crop must be a finite, nonempty rectangle"
         );
         ensure!(
-            self.raw.denoise >= 0.0 && self.raw.denoise <= 1.0,
-            "Denoise sigma must be in [0,1]"
+            self.raw.denoise_iso != Some(0),
+            "Conditioning ISO must be positive"
         );
         ensure!(
             self.scene.exposure.abs() <= 32.0,

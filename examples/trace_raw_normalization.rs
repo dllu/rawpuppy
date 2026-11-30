@@ -128,7 +128,11 @@ fn main() -> Result<()> {
     let predicted_clipped = predicted_mean(true);
     let mut edits = Edits::default();
     edits.tone.mapper = ToneMapper::Linear;
-    let signed = Pipeline::compile(&source, &edits)?.render(Some(args.max_edge))?;
+    let signed = Pipeline::compile(
+        &rawpuppy::corpus::reconstruct(&source, false, source.metadata.iso.unwrap_or(100))?,
+        &edits,
+    )?
+    .render(Some(args.max_edge))?;
     let signed_statistics = rendered_statistics(&signed);
     std::fs::create_dir(&args.output)?;
     export::write(
@@ -141,7 +145,11 @@ fn main() -> Result<()> {
     // Counterfactual only: mutate this diagnostic's owned sensor allocation.
     // Production reconstruction continues to preserve signed sensor noise.
     source.data.par_iter_mut().for_each(|v| *v = v.max(0.));
-    let clipped = Pipeline::compile(&source, &edits)?.render(Some(args.max_edge))?;
+    let clipped = Pipeline::compile(
+        &rawpuppy::corpus::reconstruct(&source, false, source.metadata.iso.unwrap_or(100))?,
+        &edits,
+    )?
+    .render(Some(args.max_edge))?;
     let clipped_statistics = rendered_statistics(&clipped);
     export::write(
         &args.output.join("zero-clipped.exr"),

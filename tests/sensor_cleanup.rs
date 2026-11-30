@@ -1,4 +1,4 @@
-use rawpuppy::{edits::RawEdits, input::SensorImage};
+use rawpuppy::input::SensorImage;
 
 fn sensor(pattern: &str, width: usize, height: usize, rgb: [f32; 3]) -> SensorImage {
     let mut image = SensorImage::from_rgb(width, height, vec![0.; width * height * 3]).unwrap();
@@ -10,59 +10,39 @@ fn sensor(pattern: &str, width: usize, height: usize, rgb: [f32; 3]) -> SensorIm
     image.cfa = Some(cfa);
     image
 }
-const XTRANS: &str = "GRGGBGBGBRGRGRGGBGGBGGRGRGRBGBGBGGRG";
-
 #[test]
-fn denoising_a_repaired_sensor_matches_denoising_a_sensor_without_the_defect() {
-    for pattern in ["RGGB", "BGGR", "GRBG", "GBRG", XTRANS] {
-        let reference = sensor(pattern, 25, 25, [0.02, 0.04, 0.08]);
-        for (x, y) in [(12, 12), (13, 12), (12, 13), (13, 13), (14, 13), (14, 14)] {
-            let mut defective = sensor(pattern, 25, 25, [0.02, 0.04, 0.08]);
-            defective.data[y * 25 + x] = 1.;
-            let before = defective.data.clone();
-            let repaired = RawEdits {
-                hot_pixels: true,
-                denoise: 0.5,
-                ..Default::default()
-            };
-            let original = RawEdits {
-                denoise: 0.5,
-                ..Default::default()
-            };
-            for yy in 8..18 {
-                for xx in 8..18 {
-                    let actual = defective.reconstruct(xx, yy, &repaired);
-                    let expected = reference.reconstruct(xx, yy, &original);
-                    for c in 0..3 {
-                        assert!(
-                            (actual[c] - expected[c]).abs() < 2e-6,
-                            "{pattern} defect {x},{y}, sample {xx},{yy}: {actual:?} != {expected:?}"
-                        );
-                    }
-                }
-            }
-            assert_eq!(defective.data, before);
-        }
-    }
+fn malformed_and_non_bayer_sensors_are_rejected_before_inference() {
+    let mut source = sensor("RGGB", 13, 15, [0.1; 3]);
+    source.data.pop();
+    assert!(rawpuppy::corpus::reconstruct(&source, false, 100).is_err());
+    source.cfa = Some(rawler::CFA::new("GRGGBGBGBRGRGRGGBGGBGGRGRGRBGBGBGGRG"));
+    assert!(rawpuppy::corpus::reconstruct(&source, false, 100).is_err());
 }
 
 #[test]
-fn xtrans_hot_pixel_detection_preserves_color_planes_at_every_phase_and_border() {
-    let rgb = [0.8, 0.015, 0.09];
-    let image = sensor(XTRANS, 18, 18, rgb);
-    let before = image.data.clone();
-    let edits = RawEdits {
-        hot_pixels: true,
-        denoise: 0.5,
-        ..Default::default()
-    };
-    for y in 0..18 {
-        for x in 0..18 {
-            let pixel = image.reconstruct(x, y, &edits);
-            for c in 0..3 {
-                assert!((pixel[c] - rgb[c]).abs() < 2e-6, "Phase {x},{y}: {pixel:?}");
-            }
-        }
+#[ignore = "requires the installed Native Corpus runtime and DINO backbone"]
+fn joint_model_tracks_phase_clipping_hot_pixels_and_iso() {
+    for pattern in ["RGGB", "BGGR", "GRBG", "GBRG"] {
+        let mut source = sensor(pattern, 35, 39, [0.08, 0.12, 0.2]);
+        source.raw_integer = true;
+        source.origin = [1, 3];
+        source.active = [31, 33];
+        let pristine = rawpuppy::corpus::reconstruct(&source, false, 100).unwrap();
+        source.data[16 * 35 + 16] = 1.;
+        let fixed = rawpuppy::corpus::reconstruct(&source, true, 100).unwrap();
+        assert_eq!(pristine.data, fixed.data);
+        let noisy = rawpuppy::corpus::reconstruct(&source, false, 6400).unwrap();
+        let lower_iso = rawpuppy::corpus::reconstruct(&source, false, 100).unwrap();
+        assert_ne!(noisy.data[..35 * 39 * 3], lower_iso.data[..35 * 39 * 3]);
+        assert_eq!(noisy.data[35 * 39 * 3..], lower_iso.data[35 * 39 * 3..]);
+        let location = [0.5, 0.4];
+        assert_eq!(fixed.clipping_mask(location, &Default::default()), 0);
+        assert_eq!(
+            noisy.clipping_mask(location, &Default::default()),
+            1 << source.cfa.as_ref().unwrap().color_at(16, 16)
+        );
+        let cached = rawpuppy::corpus::reconstruct(&source, false, 6400).unwrap();
+        assert_eq!(noisy.data, cached.data);
+        assert_eq!(source.data[16 * 35 + 16], 1.);
     }
-    assert_eq!(image.data, before);
 }

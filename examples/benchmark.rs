@@ -2,7 +2,7 @@
 use anyhow::Result;
 use clap::Parser;
 use rawpuppy::{
-    edits::{Edits, Reconstruction},
+    edits::Edits,
     input::SensorImage,
     render::{Backend, CudaMemoryMode, Renderer},
 };
@@ -24,8 +24,8 @@ struct Args {
     no_camera_ca: bool,
     #[arg(long, value_enum, default_value = "auto")]
     cuda_memory: CudaMemoryMode,
-    #[arg(long, value_enum, default_value = "mhc")]
-    reconstruction: Reconstruction,
+    #[arg(long)]
+    denoise_iso: Option<u32>,
 }
 fn main() -> Result<()> {
     #[cfg(feature = "cuda")]
@@ -49,7 +49,7 @@ fn main() -> Result<()> {
         Edits::for_image(&source)
     };
     let mut times = Vec::new();
-    edits.raw.reconstruction = args.reconstruction;
+    edits.raw.denoise_iso = args.denoise_iso;
     if args.no_camera_ca {
         edits.lens.chromatic_aberration = false;
     }

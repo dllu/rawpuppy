@@ -44,7 +44,6 @@ fn preview_reply(id: u64, value: u8) -> Reply {
         elapsed: 0.01,
         backend: "test".into(),
         managed_display: true,
-        reconstruction_progress: None,
     }
 }
 

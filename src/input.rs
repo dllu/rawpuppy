@@ -1,7 +1,7 @@
 //! Decode immutable originals, retain a single normalized sensor allocation, reconstruct on demand.
 use crate::{
     color::{self, Matrix},
-    edits::{RawEdits, Reconstruction},
+    edits::RawEdits,
 };
 use anyhow::{Context, Result, bail, ensure};
 use image::ImageDecoder;
@@ -14,6 +14,7 @@ use std::path::Path;
 pub struct Metadata {
     #[serde(skip)]
     pub capture: crate::metadata::Capture,
+    pub iso: Option<u32>,
     pub make: String,
     pub model: String,
     pub sensor_width: usize,
@@ -39,7 +40,6 @@ pub struct Metadata {
 }
 
 pub struct SensorImage {
-    pub(crate) reconstruction: Reconstruction,
     pub metadata: Metadata,
     /// Row-major sensor/RGB values. Learned integer-RAW caches append packed
     /// clipping words after `sensor_width * sensor_height * cpp` values.
@@ -94,27 +94,47 @@ fn focal_length_35mm(source: &rawler::rawsource::RawSource) -> Result<Option<f32
     }
 }
 
+// Generated layers include the source pixel interpretation in their identity.
+pub const NATIVE_CORPUS_REVISION: u32 = 1 << 16;
+fn bayer_revision(photometric: &RawPhotometricInterpretation) -> u32 {
+    if matches!(photometric, RawPhotometricInterpretation::Cfa(_)) {
+        NATIVE_CORPUS_REVISION
+    } else {
+        0
+    }
+}
+
 pub fn color_revision(path: &Path) -> Result<u32> {
     decode_boundary(path, || color_revision_inner(path))
 }
 
 fn color_revision_inner(path: &Path) -> Result<u32> {
-    if path
+    let ext = path
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("dng"))
-    {
-        let source = rawler::rawsource::RawSource::new(path)?;
-        let raw = rawler::get_decoder(&source)?.raw_image(&source, &Default::default(), true)?;
-        if raw.is_monochrome() {
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext != "exr" {
+        if matches!(ext.as_str(), "jpg" | "jpeg" | "png") {
             return Ok(0);
         }
-        return crate::camera_profiles::revision(&source, &raw.color_matrix);
-    }
-    if !path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("exr"))
-    {
-        return Ok(0);
+        let source = rawler::rawsource::RawSource::new(path)?;
+        let decoder = match rawler::get_decoder(&source) {
+            Ok(decoder) => decoder,
+            Err(_) if ext != "dng" => return Ok(0),
+            Err(err) => return Err(err.into()),
+        };
+        let raw = match decoder.raw_image(&source, &Default::default(), true) {
+            Ok(raw) => raw,
+            Err(_) if matches!(ext.as_str(), "tif" | "tiff") => return Ok(0),
+            Err(error) => return Err(error.into()),
+        };
+        let profile = if ext == "dng" && !raw.is_monochrome() {
+            crate::camera_profiles::revision(&source, &raw.color_matrix)?
+        } else {
+            0
+        };
+        return Ok(profile | bayer_revision(&raw.photometric));
     }
     let metadata = exr::meta::MetaData::read_from_file(path, false)?;
     Ok(exr_rgb_header(&metadata.headers)?
@@ -221,7 +241,7 @@ impl SensorImage {
         };
         ensure!(
             raw.cpp == 1 || raw.cpp == 3,
-            "Only RGB, Bayer, X-Trans and monochrome sensors are supported"
+            "Only RGB, Bayer and monochrome sensors are supported"
         );
         ensure!(
             raw.fuji_rotation_width.is_none(),
@@ -230,8 +250,9 @@ impl SensorImage {
         let cfa = match &raw.photometric {
             RawPhotometricInterpretation::Cfa(config) => {
                 ensure!(
-                    config.cfa.is_rgb(),
-                    "Unsupported non-RGB color filter array"
+                    config.cfa.is_rgb() && config.cfa.width == 2 && config.cfa.height == 2,
+                    "Native Corpus requires a 2×2 RGB Bayer sensor (found {})",
+                    config.cfa.name
                 );
                 Some(config.cfa.clone())
             }
@@ -314,7 +335,8 @@ impl SensorImage {
         } else {
             None
         };
-        let color_revision = interpolated.as_ref().map_or(0, |profile| profile.revision);
+        let color_revision = interpolated.as_ref().map_or(0, |profile| profile.revision)
+            | bayer_revision(&raw.photometric);
         let as_shot = interpolated
             .as_ref()
             .and_then(|profile| profile.as_shot)
@@ -367,6 +389,7 @@ impl SensorImage {
             bw > 0 && bh > 0 && !black.is_empty() && !white.is_empty(),
             "Missing sensor levels"
         );
+        let phase_white = cfa.is_some() && white.len() == 4;
         let normalize = |i: usize, v: f32| {
             let pixel = i / raw.cpp;
             let x = pixel % raw.width;
@@ -374,7 +397,11 @@ impl SensorImage {
             let channel = i % raw.cpp;
             let bi = ((y % bh) * bw + x % bw) * bc + channel.min(bc - 1);
             let b = black[bi];
-            let w = white[channel.min(white.len() - 1)];
+            let w = if phase_white {
+                white[(y % 2) * 2 + x % 2]
+            } else {
+                white[channel.min(white.len() - 1)]
+            };
             (v - b) / (w - b)
         };
         let mut data = Vec::new();
@@ -406,6 +433,18 @@ impl SensorImage {
         };
         let metadata = Metadata {
             capture: crate::metadata::Capture::from_raw(raw_metadata.as_ref(), &source)?,
+            iso: raw_metadata.as_ref().and_then(|m| {
+                m.exif
+                    .iso_speed
+                    .filter(|&n| n > 0)
+                    .or_else(|| {
+                        m.exif
+                            .iso_speed_ratings
+                            .filter(|&n| n != 0 && n != u16::MAX)
+                            .map(u32::from)
+                    })
+                    .or(m.exif.recommended_exposure_index.filter(|&n| n > 0))
+            }),
             make: raw.clean_make.clone(),
             model: raw.clean_model.clone(),
             sensor_width: raw.width,
@@ -434,7 +473,6 @@ impl SensorImage {
             lens_profile_error,
         };
         Ok(Self {
-            reconstruction: Reconstruction::Mhc,
             metadata,
             data,
             cfa,
@@ -493,6 +531,7 @@ impl SensorImage {
         }
         let metadata = Metadata {
             capture,
+            iso: None,
             make: String::new(),
             model: "RGB image".into(),
             sensor_width: width,
@@ -513,7 +552,6 @@ impl SensorImage {
             lens_profile_error: None,
         };
         Ok(Self {
-            reconstruction: Reconstruction::Mhc,
             metadata,
             data,
             cfa: None,
@@ -675,9 +713,9 @@ impl SensorImage {
             "RGB input must be finite"
         );
         Ok(Self {
-            reconstruction: Reconstruction::Mhc,
             metadata: Metadata {
                 capture: Default::default(),
+                iso: None,
                 make: String::new(),
                 model: "Linear RGB".into(),
                 sensor_width: width,
@@ -766,7 +804,7 @@ impl SensorImage {
                 for dx in 0..cfa.width {
                     let sx = left + dx as isize;
                     let sy = top + dy as isize;
-                    let value = self.clean_raw(sx, sy, e);
+                    let value = self.hot_raw(sx, sy, e.hot_pixels);
                     if (crate::highlights::MASK_THRESHOLD..=1.).contains(&value) {
                         let sx = Self::reflect(sx, self.metadata.sensor_width);
                         let sy = Self::reflect(sy, self.metadata.sensor_height);
@@ -819,9 +857,7 @@ impl SensorImage {
         })
     }
 
-    /// Hot-pixel correction is a leaf stage: bilateral taps must all read this
-    /// corrected sensor signal, never raw neighbors of a corrected center.
-    fn hot_raw(&self, x: isize, y: isize, enabled: bool) -> f32 {
+    pub fn hot_raw(&self, x: isize, y: isize, enabled: bool) -> f32 {
         let center = self.raw_at(x, y, 0);
         if !enabled || center <= 0.02 {
             return center;
@@ -829,54 +865,14 @@ impl SensorImage {
         let Some(cfa) = &self.cfa else {
             return center;
         };
-        let mut neighbors = [0.; 4];
-        let count = if cfa.width == 2 && cfa.height == 2 {
-            neighbors = [
-                self.raw_at(x - 2, y, 0),
-                self.raw_at(x + 2, y, 0),
-                self.raw_at(x, y - 2, 0),
-                self.raw_at(x, y + 2, 0),
-            ];
-            4
-        } else {
-            // X-Trans phases have different nearest same-color sites. Select
-            // actual, distinct photosites rather than treating ±2 as Bayer.
-            let xx = Self::reflect(x, self.metadata.sensor_width) as isize;
-            let yy = Self::reflect(y, self.metadata.sensor_height) as isize;
-            let channel = cfa.color_at(yy as usize, xx as usize);
-            let mut distances = [isize::MAX; 4];
-            let mut count = 0;
-            for dy in -3_isize..=3 {
-                for dx in -3_isize..=3 {
-                    let nx = xx + dx;
-                    let ny = yy + dy;
-                    if (dx == 0 && dy == 0)
-                        || nx < 0
-                        || ny < 0
-                        || nx >= self.metadata.sensor_width as isize
-                        || ny >= self.metadata.sensor_height as isize
-                        || cfa.color_at(ny as usize, nx as usize) != channel
-                    {
-                        continue;
-                    }
-                    let distance = dx * dx + dy * dy;
-                    let Some(slot) = distances.iter().position(|&d| distance < d) else {
-                        continue;
-                    };
-                    for i in (slot + 1..4).rev() {
-                        distances[i] = distances[i - 1];
-                        neighbors[i] = neighbors[i - 1];
-                    }
-                    distances[slot] = distance;
-                    neighbors[slot] = self.raw_at(nx, ny, 0);
-                    count = (count + 1).min(4);
-                }
-            }
-            count
-        };
-        if count < 2 {
-            return center;
-        }
+        debug_assert_eq!((cfa.width, cfa.height), (2, 2));
+        let count = 4;
+        let mut neighbors = [
+            self.raw_at(x - 2, y, 0),
+            self.raw_at(x + 2, y, 0),
+            self.raw_at(x, y - 2, 0),
+            self.raw_at(x, y + 2, 0),
+        ];
         neighbors[..count].sort_by(f32::total_cmp);
         let median = (neighbors[(count - 1) / 2] + neighbors[count / 2]) * 0.5;
         if center > median.max(0.) * 4. + 0.02 {
@@ -886,112 +882,20 @@ impl SensorImage {
         }
     }
 
-    pub(crate) fn clean_raw(&self, x: isize, y: isize, e: &RawEdits) -> f32 {
-        let value = self.hot_raw(x, y, e.hot_pixels);
-        if e.denoise <= 0. {
-            return value;
+    pub fn sample(&self, uv: [f32; 2], _e: &RawEdits) -> Option<[f32; 3]> {
+        if self.cfa.is_some() {
+            return None;
         }
-        let Some(cfa) = &self.cfa else {
-            return value;
-        };
-        let xx = Self::reflect(x, self.metadata.sensor_width);
-        let yy = Self::reflect(y, self.metadata.sensor_height);
-        let channel = cfa.color_at(yy, xx);
-        let mut sum = value;
-        let mut weights = 1.;
-        // Same-color bilateral neighborhood; preserves CFA parity and never mixes sensor colors.
-        for dy in -2..=2 {
-            for dx in -2..=2 {
-                if dx == 0 && dy == 0 {
-                    continue;
-                }
-                let nx = Self::reflect(x + dx, self.metadata.sensor_width);
-                let ny = Self::reflect(y + dy, self.metadata.sensor_height);
-                if cfa.color_at(ny, nx) != channel {
-                    continue;
-                }
-                let v = self.hot_raw(x + dx, y + dy, e.hot_pixels);
-                let difference = (v - value) / e.denoise;
-                let w = (-0.5 * difference * difference - 0.125 * (dx * dx + dy * dy) as f32).exp();
-                sum += w * v;
-                weights += w;
-            }
-        }
-        sum / weights
-    }
-
-    pub fn reconstruct(&self, x: isize, y: isize, e: &RawEdits) -> [f32; 3] {
-        let Some(cfa) = &self.cfa else {
-            return std::array::from_fn(|c| self.raw_at(x, y, c));
-        };
-        let xx = Self::reflect(x, self.metadata.sensor_width);
-        let yy = Self::reflect(y, self.metadata.sensor_height);
-        let channel = cfa.color_at(yy, xx);
-        let at = |dx, dy| {
-            if e.hot_pixels || e.denoise > 0. {
-                self.clean_raw(x + dx, y + dy, e)
-            } else {
-                self.raw_at(x + dx, y + dy, 0)
-            }
-        };
-        let center = at(0, 0);
-        if cfa.width == 2 && cfa.height == 2 {
-            // Malvar–He–Cutler 5×5 linear reconstruction, independently expressed from the paper.
-            let h1 = at(-1, 0) + at(1, 0);
-            let v1 = at(0, -1) + at(0, 1);
-            let h2 = at(-2, 0) + at(2, 0);
-            let v2 = at(0, -2) + at(0, 2);
-            let diagonals = at(-1, -1) + at(1, -1) + at(-1, 1) + at(1, 1);
-            if channel == 1 {
-                let horizontal = (5. * center + 4. * h1 - h2 - diagonals + 0.5 * v2) / 8.;
-                let vertical = (5. * center + 4. * v1 - v2 - diagonals + 0.5 * h2) / 8.;
-                if cfa.color_at(yy, xx + 1) == 0 {
-                    [horizontal, center, vertical]
-                } else {
-                    [vertical, center, horizontal]
-                }
-            } else {
-                let green = (4. * center + 2. * (h1 + v1) - h2 - v2) / 8.;
-                let opposite = (6. * center + 2. * diagonals - 1.5 * (h2 + v2)) / 8.;
-                if channel == 0 {
-                    [center, green, opposite]
-                } else {
-                    [opposite, green, center]
-                }
-            }
-        } else {
-            // RGB X-Trans fallback with a wider, color-aware neighborhood.
-            let mut sums = [0.; 3];
-            let mut weights = [0.; 3];
-            for dy in -3..=3 {
-                for dx in -3..=3 {
-                    let nx = Self::reflect(x + dx, self.metadata.sensor_width);
-                    let ny = Self::reflect(y + dy, self.metadata.sensor_height);
-                    let c = cfa.color_at(ny, nx);
-                    if c >= 3 {
-                        continue;
-                    }
-                    let w = 1. / (1. + (dx * dx + dy * dy) as f32);
-                    sums[c] += at(dx, dy) * w;
-                    weights[c] += w;
-                }
-            }
-            let mut rgb = std::array::from_fn(|i| sums[i] / weights[i].max(1e-8));
-            rgb[channel] = center;
-            rgb
-        }
-    }
-
-    pub fn sample(&self, uv: [f32; 2], e: &RawEdits) -> Option<[f32; 3]> {
+        let rgb = |x, y| -> [f32; 3] { std::array::from_fn(|c| self.raw_at(x, y, c)) };
         let [x, y] = self.sensor_position(uv)?;
         let ix = x.floor() as isize;
         let iy = y.floor() as isize;
         let tx = x - ix as f32;
         let ty = y - iy as f32;
-        let a = self.reconstruct(ix, iy, e);
-        let b = self.reconstruct(ix + 1, iy, e);
-        let c = self.reconstruct(ix, iy + 1, e);
-        let d = self.reconstruct(ix + 1, iy + 1, e);
+        let a = rgb(ix, iy);
+        let b = rgb(ix + 1, iy);
+        let c = rgb(ix, iy + 1);
+        let d = rgb(ix + 1, iy + 1);
         Some(std::array::from_fn(|i| {
             (a[i] * (1. - tx) + b[i] * tx) * (1. - ty) + (c[i] * (1. - tx) + d[i] * tx) * ty
         }))

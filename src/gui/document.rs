@@ -417,6 +417,9 @@ impl Editor {
         }
         while let Ok(reply) = self.rx.try_recv() {
             match reply {
+                Reply::Reconstruction { id, tiles } if id == self.generation => {
+                    self.reconstruction_progress = Some(tiles);
+                }
                 Reply::Opened {
                     id,
                     path,
@@ -472,7 +475,6 @@ impl Editor {
                     elapsed,
                     backend,
                     managed_display,
-                    reconstruction_progress,
                 } if id == self.generation
                     || (id >= self.min_preview_generation
                         && id >= self.displayed_generation
@@ -527,20 +529,14 @@ impl Editor {
                     self.displayed_generation = id;
                     self.histogram = Some(histogram);
                     self.navigator.update(ctx, overview);
-                    self.reconstruction_progress = reconstruction_progress;
+                    self.reconstruction_progress = None;
                     if id == self.generation {
                         self.preview_flight = None;
                     } else if let Some(flight) = &mut self.preview_flight {
                         flight.started = Instant::now();
                     }
                     if self.busy.is_none() {
-                        self.status = if let Some([done, total]) = reconstruction_progress {
-                            if total == 0 {
-                                "Preparing Joint AI · Standard preview".into()
-                            } else {
-                                format!("Preparing Joint AI {done}/{total} · Standard preview")
-                            }
-                        } else if is_draft {
+                        self.status = if is_draft {
                             format!("Interactive preview {:.0} ms · {backend}", elapsed * 1000.)
                         } else {
                             format!("Preview {:.0} ms · {backend}", elapsed * 1000.)
@@ -810,6 +806,7 @@ impl Editor {
                         self.export_activity = None;
                     }
                     if scope == ErrorScope::Preview(self.generation) {
+                        self.reconstruction_progress = None;
                         self.preview_flight = None;
                     }
                     if self.busy.is_none() {

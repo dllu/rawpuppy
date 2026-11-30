@@ -59,59 +59,6 @@ fn illuminant_cat16_matches_cpu_for_signed_hdr_and_temperature_changes() {
 
 #[test]
 #[ignore = "requires a working Vulkan/Metal/CUDA compute device"]
-fn hot_pixels_and_denoising_match_a_defect_free_sensor_without_halos() {
-    use rawpuppy::edits::ToneMapper;
-    let modes = if std::env::var_os("RAWPUPPY_TEST_CUDA").is_some() {
-        vec![
-            (Backend::Cuda, CudaMemoryMode::Copy),
-            (Backend::Cuda, CudaMemoryMode::System),
-        ]
-    } else {
-        vec![(
-            if cfg!(target_os = "macos") {
-                Backend::Metal
-            } else {
-                Backend::Vulkan
-            },
-            CudaMemoryMode::Auto,
-        )]
-    };
-    for (backend, memory) in modes {
-        let mut gpu = GpuRenderer::with_cuda_memory(backend, memory).unwrap();
-        for pattern in ["RGGB", "BGGR", "GRBG", "GBRG"] {
-            let cfa = rawler::CFA::new(pattern);
-            let rgb = [0.02, 0.04, 0.08];
-            let mut source = SensorImage::from_rgb(25, 25, vec![0.; 25 * 25 * 3]).unwrap();
-            source.data = (0..25 * 25)
-                .map(|i| rgb[cfa.color_at(i / 25, i % 25)])
-                .collect();
-            source.cpp = 1;
-            source.cfa = Some(cfa);
-            for (x, y) in [(12, 12), (13, 12), (12, 13)] {
-                source.data[y * 25 + x] = 1.;
-            }
-            let before = source.data.clone();
-            let source = Arc::new(source);
-            let mut edits = Edits::default();
-            edits.tone.mapper = ToneMapper::Linear;
-            edits.raw.hot_pixels = true;
-            edits.raw.denoise = 0.5;
-            let rendered = gpu.render(source.clone(), &edits, None).unwrap();
-            for p in &rendered.pixels {
-                for c in 0..3 {
-                    assert!(
-                        (p[c] - rgb[c]).abs() < 2e-6,
-                        "{backend:?}/{memory:?}/{pattern}: hot-pixel halo {p:?}"
-                    );
-                }
-            }
-            assert_eq!(source.data, before);
-        }
-    }
-}
-
-#[test]
-#[ignore = "requires a working Vulkan/Metal/CUDA compute device"]
 fn fused_saved_layers_match_cpu_composition_with_gaps_hdr_overlap_and_wide_tiles() {
     use rawpuppy::{
         edits::ToneMapper,
@@ -158,7 +105,7 @@ fn fused_saved_layers_match_cpu_composition_with_gaps_hdr_overlap_and_wide_tiles
             CudaMemoryMode::Auto,
         )]
     };
-    for mosaic in [false, true] {
+    for monochrome in [false, true] {
         let mut source = SensorImage::from_rgb(
             41,
             37,
@@ -167,18 +114,15 @@ fn fused_saved_layers_match_cpu_composition_with_gaps_hdr_overlap_and_wide_tiles
                 .collect(),
         )
         .unwrap();
-        if mosaic {
-            let cfa = rawler::CFA::new("RGGB");
+        if monochrome {
             source.data = source
                 .data
                 .as_chunks::<3>()
                 .0
                 .iter()
-                .enumerate()
-                .map(|(i, p)| p[cfa.color_at(i / 41, i % 41)])
+                .map(|p| p[1])
                 .collect();
             source.cpp = 1;
-            source.cfa = Some(cfa);
         }
         let source = Arc::new(source);
         let raw_before = source.data.clone();
@@ -189,8 +133,7 @@ fn fused_saved_layers_match_cpu_composition_with_gaps_hdr_overlap_and_wide_tiles
         edits.scene.exposure = 0.3;
         edits.display.curve = vec![[0., 0.], [0.5, 0.56], [1., 1.]];
         edits.display.split_strength = 0.12;
-        edits.raw.hot_pixels = mosaic;
-        edits.raw.denoise = if mosaic { 0.008 } else { 0. };
+        edits.raw.hot_pixels = false;
         let identity = synthesis::recipe_hash(&edits).unwrap();
         for (asset, hash, gaps, dabs, feather) in [
             (a.clone(), ah.clone(), true, vec![], 0.),
@@ -281,7 +224,7 @@ fn fused_saved_layers_match_cpu_composition_with_gaps_hdr_overlap_and_wide_tiles
                     }
                 }
                 eprintln!(
-                    "fused {backend:?}/{memory:?} mosaic={mosaic} {width}x{height}: max={max}"
+                    "fused {backend:?}/{memory:?} monochrome={monochrome} {width}x{height}: max={max}"
                 );
                 assert!(max < 0.0003, "Fused layer parity failed: {max}");
             }
@@ -413,22 +356,18 @@ fn sensor_highlight_recovery_matches_cpu_across_orientations() {
     let mut gpu = GpuRenderer::new(backend).unwrap();
     for orientation in [1, 6, 8] {
         let mut source = SensorImage::from_rgb(37, 41, vec![0.; 37 * 41 * 3]).unwrap();
-        let cfa = rawler::CFA::new("RGGB");
         source.data = (0..37 * 41)
-            .map(|i| {
+            .flat_map(|i| {
                 let x = i % 37;
-                let rgb = if x < 12 {
+                if x < 12 {
                     [0.2, 0.3, 0.4]
                 } else if x < 26 {
                     [0.6, 0.995, 0.8]
                 } else {
                     [1.; 3]
-                };
-                rgb[cfa.color_at(i / 37, x)]
+                }
             })
             .collect();
-        source.cpp = 1;
-        source.cfa = Some(cfa);
         source.raw_integer = true;
         source.metadata.as_shot = [2., 1., 1.5];
         source.orientation = rawler::Orientation::from_u16(orientation);
@@ -539,7 +478,7 @@ fn repeated_native_renderers_share_the_device_and_retire_their_own_sources() {
 
 #[test]
 #[ignore = "requires a working Vulkan/Metal/CUDA compute device"]
-fn composed_gpu_matches_cpu_for_rgb_bayer_orientation_and_local_edits() {
+fn composed_gpu_matches_cpu_for_rgb_mono_orientation_and_local_edits() {
     let backend = if std::env::var("RAWPUPPY_TEST_CUDA").is_ok() {
         Backend::Cuda
     } else {
@@ -558,11 +497,10 @@ fn copied_cuda_matches_cpu_for_the_same_composed_cases() {
 #[cfg(feature = "cuda")]
 #[test]
 #[ignore = "requires coherent integrated CUDA system memory"]
-fn system_memory_rebuilds_cleanup_and_releases_retired_sources() {
+fn system_memory_releases_retired_sources() {
     let mut gpu = GpuRenderer::with_cuda_memory(Backend::Cuda, CudaMemoryMode::System).unwrap();
     let mut image = SensorImage::from_rgb(37, 41, vec![0.1; 37 * 41 * 3]).unwrap();
     image.cpp = 1;
-    image.cfa = Some(rawler::CFA::new("RGGB"));
     image.data = (0..37 * 41)
         .map(|i| 0.1 + (i % 31) as f32 * 0.0003)
         .collect();
@@ -570,16 +508,9 @@ fn system_memory_rebuilds_cleanup_and_releases_retired_sources() {
     let image = Arc::new(image);
     let original = image.data.clone();
     let retired = Arc::downgrade(&image);
-    for (hot_pixels, denoise) in [
-        (false, 0.),
-        (true, 0.),
-        (true, 0.01),
-        (false, 0.),
-        (true, 0.),
-    ] {
+    for hot_pixels in [true, false] {
         let mut edits = Edits::default();
         edits.raw.hot_pixels = hot_pixels;
-        edits.raw.denoise = denoise;
         edits.tone.mapper = rawpuppy::edits::ToneMapper::Linear;
         let expected = Pipeline::compile(&image, &edits)
             .unwrap()
@@ -606,7 +537,7 @@ fn system_memory_rebuilds_cleanup_and_releases_retired_sources() {
 
 fn check_backend(backend: Backend, memory: CudaMemoryMode) {
     let mut gpu = GpuRenderer::with_cuda_memory(backend, memory).unwrap();
-    for mosaic in [false, true] {
+    for monochrome in [false, true] {
         for orientation in 1..=8 {
             let (width, height) = (19, 23);
             let data: Vec<f32> = (0..width * height)
@@ -617,19 +548,9 @@ fn check_backend(backend: Backend, memory: CudaMemoryMode) {
                 })
                 .collect();
             let mut image = SensorImage::from_rgb(width, height, data).unwrap();
-            if mosaic {
-                let pattern = ["RGGB", "BGGR", "GRBG", "GBRG"][(orientation - 1) % 4];
-                let cfa = rawler::CFA::new(pattern);
-                image.data = image
-                    .data
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| p[cfa.color_at(i / width, i % width)])
-                    .collect();
+            if monochrome {
+                image.data = image.data.as_chunks::<3>().0.iter().map(|p| p[1]).collect();
                 image.cpp = 1;
-                image.cfa = Some(cfa);
             }
             image.orientation = rawler::Orientation::from_u16(orientation as u16);
             if image.orientation.to_flips().0 {
@@ -670,7 +591,6 @@ fn check_backend(backend: Backend, memory: CudaMemoryMode) {
                 edits.lens.chromatic_aberration = false;
             }
             edits.raw.hot_pixels = true;
-            edits.raw.denoise = 0.012;
             edits.geometry.pitch = 4.;
             edits.geometry.shift = [0.08, -0.06];
             edits.geometry.yaw = -5.;
@@ -741,7 +661,7 @@ fn check_backend(backend: Backend, memory: CudaMemoryMode) {
                 }
                 assert!(
                     largest < 0.0003,
-                    "GPU mismatch {largest} with mosaic={mosaic}, orientation={orientation}"
+                    "GPU mismatch {largest} with monochrome={monochrome}, orientation={orientation}"
                 );
             }
             assert_eq!(

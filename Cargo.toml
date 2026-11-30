@@ -28,6 +28,7 @@ cubecl = { version = "0.10", optional = true, default-features = false, features
 tch = { version = "0.26", optional = true }
 libloading = { version = "0.8", optional = true }
 cudarc = { version = "0.19.10", optional = true, default-features = false, features = ["std", "driver", "nvrtc", "fallback-dynamic-loading", "cuda-version-from-build-system", "fallback-latest"] }
+blake3 = { version = "1", features = ["rayon"] }
 sha2 = "0.10"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
@@ -60,7 +61,6 @@ default = ["cuda"]
 gpu = ["dep:cubecl"]
 cuda = ["gpu", "cubecl/cuda", "dep:cudarc", "dep:libc"]
 moebius = ["dep:tch", "dep:libloading"]
-raw-ml = ["dep:tch", "dep:libloading"]
 sam3 = ["dep:tch", "dep:libloading"]
 
 [profile.release]

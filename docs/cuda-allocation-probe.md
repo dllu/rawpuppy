@@ -10,12 +10,12 @@ clang++ -std=c++17 -O2 -shared -fPIC -D_GLIBCXX_USE_CXX11_ABI=1 \
   -I/usr/local/cuda/include tools/cuda_allocator_probe.cpp \
   -L"$LIBTORCH/lib" -L/usr/local/cuda/lib64 \
   -lc10_cuda -lc10 -ltorch_cuda -lcudart -o /tmp/allocator-probe.so
-cargo build --release --features raw-ml,moebius --example cuda_inference_memory_probe
+cargo build --release --features cuda,moebius --example cuda_inference_memory_probe
 target/release/examples/cuda_inference_memory_probe /tmp/allocator-probe.so \
-  /path/to/rawnind-graph /path/to/moebius-graphs
+  /path/to/moebius-graphs
 ```
 
-The baseline models load before the 64 MiB limit. The probe checks real allocation
+The Moebius model loads before the 64 MiB limit. The probe checks real allocation
 errors, restores the previous fraction, then checks identical inference. Model
 weights already allocated remain live; the limit rejects subsequent requests.
 It creates no photographs and does not apply device-wide memory pressure. It

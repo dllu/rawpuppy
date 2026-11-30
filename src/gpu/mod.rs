@@ -10,7 +10,7 @@ pub(crate) fn advise_sensor_allocation(spare: &[std::mem::MaybeUninit<f32>]) {
 }
 use crate::synthesis::ResolvedLayer;
 use crate::{
-    edits::{Edits, RawEdits, ToneMapper},
+    edits::{Edits, ToneMapper},
     input::{SensorImage, pixel_count},
     pipeline::{Pipeline, Rendered},
 };
@@ -59,8 +59,6 @@ pub struct Session<R: Runtime> {
     client: ComputeClient<R>,
     source: Option<Arc<SensorImage>>,
     input: Option<Handle>,
-    prepared: Option<Handle>,
-    preparation: RawEdits,
     agx_lattice: Option<Handle>,
     layer_atlas: synthesis::Atlas,
     layer_pixels: Option<Handle>,
@@ -343,7 +341,7 @@ impl ShaderArguments {
             s.graduated.center[1],
             s.graduated.width,
             edits.tone.saturation,
-            edits.raw.denoise,
+            0.,
             display.split_strength,
         ]);
         params.extend(display.shadows);
@@ -468,8 +466,6 @@ impl<R: Runtime> Session<R> {
             client,
             source: None,
             input: None,
-            prepared: None,
-            preparation: RawEdits::default(),
             agx_lattice: None,
             layer_atlas: Default::default(),
             layer_pixels: None,
@@ -489,14 +485,6 @@ impl<R: Runtime> Session<R> {
             tile_bytes,
         } = view;
         let pipeline = Pipeline::compile(&image, edits)?;
-        let mosaic = image.cfa.is_some();
-        ensure!(
-            image
-                .cfa
-                .as_ref()
-                .is_none_or(|c| c.width == 2 && c.height == 2),
-            "GPU reconstruction currently supports Bayer and RGB; use CPU for X-Trans"
-        );
         let source_bytes = image
             .data
             .len()
@@ -524,7 +512,6 @@ impl<R: Runtime> Session<R> {
             .is_none_or(|source| !Arc::ptr_eq(source, &image))
         {
             self.input = None;
-            self.prepared = None;
             self.source = None;
             self.input = Some(
                 self.client
@@ -556,36 +543,6 @@ impl<R: Runtime> Session<R> {
             &self.layer_atlas.offsets,
             page,
         )?;
-        if mosaic && (edits.raw.hot_pixels || edits.raw.denoise > 0.) {
-            if self.prepared.is_none() || self.preparation != edits.raw {
-                self.prepared = None;
-                let output = self.client.empty(source_bytes);
-                let dimensions = self.client.create_from_slice(bytemuck::cast_slice(&dims));
-                let parameters = self.client.create_from_slice(bytemuck::cast_slice(&params));
-                let groups = (image.data.len() as u32).div_ceil(256);
-                let gx = groups.min(65535);
-                let gy = groups.div_ceil(gx);
-                // SAFETY: sensor indexing is checked above and each invocation guards its index.
-                unsafe {
-                    kernel::prepare::launch_unchecked::<R>(
-                        &self.client,
-                        CubeCount::Static(gx, gy, 1),
-                        CubeDim::new_1d(256),
-                        ArrayArg::from_raw_parts(
-                            self.input.as_ref().unwrap().clone(),
-                            image.data.len(),
-                        ),
-                        ArrayArg::from_raw_parts(dimensions, dims.len()),
-                        ArrayArg::from_raw_parts(parameters, params.len()),
-                        ArrayArg::from_raw_parts(output.clone(), image.data.len()),
-                    );
-                }
-                self.prepared = Some(output);
-                self.preparation = edits.raw.clone();
-            }
-        } else {
-            self.prepared = None;
-        }
         let (agx_lattice, agx_len) =
             if edits.tone.mapper == ToneMapper::AgxSdr && pipeline.agx_formation.is_none() {
                 let data = crate::agx::lattice();
@@ -628,11 +585,7 @@ impl<R: Runtime> Session<R> {
                     CubeCount::Static(gx, gy, 1),
                     CubeDim::new_1d(256),
                     ArrayArg::from_raw_parts(
-                        self.prepared
-                            .as_ref()
-                            .or(self.input.as_ref())
-                            .unwrap()
-                            .clone(),
+                        self.input.as_ref().unwrap().clone(),
                         image.data.len(),
                     ),
                     ArrayArg::from_raw_parts(dimensions.clone(), dims.len()),
@@ -645,8 +598,6 @@ impl<R: Runtime> Session<R> {
                     ArrayArg::from_raw_parts(info_buffer.clone(), layer_info.len()),
                     ArrayArg::from_raw_parts(index_buffer.clone(), index.len()),
                     ArrayArg::from_raw_parts(output.clone(), tile_count * 4),
-                    mosaic,
-                    false,
                 );
             }
             let bytes = self.client.read_one(output)?;
@@ -758,7 +709,7 @@ mod tile_tests {
         };
         for (backend, memory) in modes {
             let mut gpu = GpuRenderer::with_cuda_memory(backend, memory).unwrap();
-            for mosaic in [false, true] {
+            for monochrome in [false, true] {
                 let mut source = SensorImage::from_rgb(
                     19,
                     23,
@@ -767,20 +718,21 @@ mod tile_tests {
                         .collect(),
                 )
                 .unwrap();
-                if mosaic {
-                    let cfa = rawler::CFA::new("RGGB");
-                    source.data = (0..19 * 23)
-                        .map(|i| source.data[i * 3 + cfa.color_at(i / 19, i % 19)])
+                if monochrome {
+                    source.data = source
+                        .data
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|p| p[1])
                         .collect();
                     source.cpp = 1;
-                    source.cfa = Some(cfa);
                 }
                 let source = Arc::new(source);
                 let original = source.data.clone();
                 let mut edits = Edits::default();
                 edits.tone.mapper = ToneMapper::Linear;
                 edits.raw.hot_pixels = true;
-                edits.raw.denoise = 0.012;
                 edits.geometry.rotation = 3.;
                 edits.geometry.pitch = 4.;
                 edits.geometry.crop = [0.05, 0.02, 0.9, 0.95];

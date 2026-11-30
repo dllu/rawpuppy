@@ -29,50 +29,28 @@ fn bayer(width: usize, height: usize, pattern: &str, rgb: [f32; 3]) -> SensorIma
 }
 
 #[test]
-fn sensor_reconstruction_preserves_constants_in_every_bayer_layout() {
+fn bayer_sampling_requires_joint_reconstruction() {
     for pattern in ["RGGB", "BGGR", "GRBG", "GBRG"] {
-        let image = bayer(17, 19, pattern, [0.2, 0.4, 0.7]);
-        for y in 0..19 {
-            for x in 0..17 {
-                let rgb = image.reconstruct(x, y, &Default::default());
-                for i in 0..3 {
-                    close(rgb[i], [0.2, 0.4, 0.7][i], 2e-7);
-                }
-            }
-        }
+        let source = bayer(17, 19, pattern, [0.2, 0.4, 0.7]);
+        assert!(Pipeline::compile(&source, &Edits::default()).is_err());
+        assert!(source.sample([0.5; 2], &Default::default()).is_none());
     }
 }
 
 #[test]
-fn hot_pixel_correction_preserves_source_and_removes_isolated_outlier() {
-    let mut image = bayer(13, 13, "RGGB", [0.1; 3]);
-    image.data[6 * 13 + 6] = 1.;
-    let e = rawpuppy::edits::RawEdits {
-        hot_pixels: true,
-        denoise: 0.,
-        ..Default::default()
-    };
-    for v in image.reconstruct(6, 6, &e) {
-        close(v, 0.1, 1e-6);
+fn legacy_raw_settings_use_camera_iso_and_overrides_roundtrip() {
+    for method in ["mhc", "raw_nind_v1"] {
+        let raw: rawpuppy::edits::RawEdits =
+            serde_json::from_value(serde_json::json!({"reconstruction":method,"denoise":0.01}))
+                .unwrap();
+        assert_eq!(raw.denoise_iso, None);
     }
-    assert_eq!(image.data[6 * 13 + 6], 1.);
-}
-
-#[test]
-fn reconstruction_methods_keep_legacy_json_and_require_matching_sources() {
-    use rawpuppy::edits::Reconstruction;
-    let raw: rawpuppy::edits::RawEdits =
-        serde_json::from_str(r#"{"hot_pixels":false,"denoise":0.0}"#).unwrap();
-    assert_eq!(
-        serde_json::to_string(&raw).unwrap(),
-        r#"{"hot_pixels":false,"denoise":0.0}"#
-    );
-    let source = bayer(16, 16, "RGGB", [0.2; 3]);
     let mut edits = Edits::default();
-    edits.raw.reconstruction = Reconstruction::RawNindV1;
-    assert!(Pipeline::compile(&source, &edits).is_err());
-    let roundtrip: Edits = serde_json::from_str(&serde_json::to_string(&edits).unwrap()).unwrap();
-    assert_eq!(roundtrip.raw.reconstruction, Reconstruction::RawNindV1);
+    edits.raw.denoise_iso = Some(6400);
+    let copy: Edits = serde_json::from_slice(&serde_json::to_vec(&edits).unwrap()).unwrap();
+    assert_eq!(copy.raw.denoise_iso, Some(6400));
+    edits.raw.denoise_iso = Some(0);
+    assert!(edits.validate().is_err());
 }
 
 #[test]

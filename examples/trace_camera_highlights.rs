@@ -56,6 +56,7 @@ fn main() -> Result<()> {
         .collect();
     let mut defaults = Edits::for_image(&source);
     defaults.raw.recover_highlights = false;
+    let source = rawpuppy::corpus::reconstruct(&source, false, source.metadata.iso.unwrap_or(100))?;
     let display = Pipeline::compile(&source, &defaults)?;
     let mut linear_edits = defaults.clone();
     linear_edits.tone.mapper = ToneMapper::Linear;

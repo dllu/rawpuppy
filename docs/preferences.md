@@ -36,7 +36,8 @@ local_contrast = 0.0
 
 [defaults.sensor]
 hot_pixels = false
-denoise = 0.0
+# Omit denoise_iso to follow the camera ISO.
+# denoise_iso = 1600
 # Omit recover_highlights for automatic selection: enabled for integer RAWs.
 # recover_highlights = true
 ```
@@ -44,8 +45,8 @@ denoise = 0.0
 **Save as default** in Light, Color calibration, Detail and Sensor saves the
 corresponding values for future photos. Light saves exposure and vignetting;
 Color saves saturation; Detail saves both amounts; Sensor saves hot-pixel
-correction, denoising and the explicit highlight recovery setting. Reconstruction,
-illuminant, channel calibration, geometry, graduated filters, retouch and generated
+correction, the denoising ISO override and the highlight recovery setting.
+Illuminant, channel calibration, geometry, graduated filters, retouch and generated
 fills remain photo-specific.
 
 These defaults apply when the editor opens a photo without a Rawpuppy sidecar,
