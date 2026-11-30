@@ -1,15 +1,5 @@
 use super::*;
 
-fn key(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
-
 fn slider_frame(ctx: &egui::Context, value: &mut f32, time: f64, events: Vec<egui::Event>) -> Rect {
     let mut rect = Rect::NOTHING;
     let mut output = ctx.run_ui(

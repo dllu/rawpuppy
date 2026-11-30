@@ -401,12 +401,30 @@ fn activity_overlays_render_cleanly_in_every_slow_processing_state() {
             },
         );
         out.textures_delta.clear();
+        out
     };
     // 1. Decoding on empty canvas
     app.image = None;
-    app.open(PathBuf::from("DSCF0027.raf"));
+    app.open(PathBuf::from(
+        "2026-02-06-20-39-15_DSCF0027-long-photograph-filename.raf",
+    ));
+    let task = app.busy_activity.as_mut().unwrap();
+    task.started -= std::time::Duration::from_secs(54);
+    task.stage = "Decoding sensor data and applying camera-specific calibration parameters…".into();
     assert!(app.has_visible_activity());
-    draw(&mut app, 0.1);
+    draw(&mut app, 0.0); // First pass sizes the floating card.
+    let loading = draw(&mut app, 0.1);
+    let title = text_rect(&loading, |s| s.starts_with("Opening 2026")).unwrap();
+    let stage = text_rect(&loading, |s| s.starts_with("Decoding sensor")).unwrap();
+    let elapsed = text_rect(&loading, |s| s.ends_with(" s")).unwrap();
+    assert!(
+        title.bottom() < elapsed.top(),
+        "{title:?} overlaps {elapsed:?}"
+    );
+    assert!(
+        stage.right() < elapsed.left(),
+        "{stage:?} overlaps {elapsed:?}"
+    );
 
     // 2. Loaded image + Joint AI progress + slow preview + background export
     app.busy = None;

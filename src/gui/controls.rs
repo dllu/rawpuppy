@@ -1,55 +1,28 @@
 //! Photo controls and coalesced parameter gestures.
+use super::sliders::exposure_slider;
 pub(super) use super::sliders::{TrackScale, angle_slider, parameter_slider, slider};
-use super::sliders::{exposure_slider, linear_slider};
 use super::*;
 use crate::config::Module;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum SidebarTab {
-    #[default]
-    All,
-    Develop,
-    Geometry,
-    Retouch,
-}
-
-impl SidebarTab {
-    fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::Develop => "Develop",
-            Self::Geometry => "Geometry",
-            Self::Retouch => "Retouch",
-        }
-    }
-
-    fn includes(self, section: Section) -> bool {
-        match self {
-            Self::All => true,
-            Self::Develop => matches!(
-                section,
-                Section::Light | Section::Tone | Section::Color | Section::Detail | Section::Split
-            ),
-            Self::Geometry => matches!(section, Section::Framing),
-            Self::Retouch => matches!(
-                section,
-                Section::Retouch | Section::Ai | Section::Sensor | Section::Output
-            ),
-        }
-    }
+#[derive(Default)]
+pub(super) struct Sidebar {
+    pub(super) ai_open: bool,
+    last_width: Option<f32>,
+    resizing: bool,
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Section {
+enum Section {
+    Sensor,
     Framing,
     Light,
     Color,
-    Detail,
-    Sensor,
     Tone,
-    Split,
     Retouch,
+    Curve,
+    Split,
     Ai,
+    Detail,
     Output,
 }
 impl Section {
@@ -61,160 +34,78 @@ impl Section {
             Self::Detail => "Detail",
             Self::Sensor => "Sensor",
             Self::Tone => "Tone mapping",
+            Self::Curve => "Display curve",
             Self::Split => "Split toning",
             Self::Retouch => "Retouch",
             Self::Ai => "AI removal & corner fill",
             Self::Output => "Output & display",
         }
     }
-}
 
-#[derive(Default)]
-pub(super) struct Sidebar {
-    tab: SidebarTab,
-    heights: [Option<f32>; 10],
-    overrides: [Option<bool>; 10],
-    open: [bool; 10],
-    last_width: Option<f32>,
-    resizing: bool,
-}
-impl Sidebar {
-    pub(super) fn reset_measurements(&mut self) {
-        self.heights = [None; 10];
-        self.last_width = None;
-        self.resizing = false;
-    }
-
-    pub(super) fn shows_ai(&self) -> bool {
-        self.tab.includes(Section::Ai) && self.open[Section::Ai as usize]
-    }
-
-    pub(super) fn ensure_section_visible(&mut self, section: Section) {
-        if !self.tab.includes(section) {
-            self.tab = match section {
-                Section::Framing => SidebarTab::Geometry,
-                Section::Retouch | Section::Ai | Section::Sensor | Section::Output => {
-                    SidebarTab::Retouch
-                }
-                _ => SidebarTab::Develop,
-            };
-        }
-    }
-
-    fn plan(&mut self, height: f32, font_size: f32, expand: bool, framing: bool) {
-        let scale = font_size / 18.;
-        let estimated = [650., 230., 360., 200., 260., 310., 180., 280., 480., 250.];
-        // Reserve all headers plus the reset button, including spacing and margins.
-        let mut remaining = height - (10. * (font_size + 20.) + font_size + 22.);
-        self.open =
-            std::array::from_fn(|i| self.overrides[i].unwrap_or(i == Section::Light as usize));
-        if framing || self.tab == SidebarTab::Geometry {
-            self.open[Section::Framing as usize] = true;
-        }
-        if self.tab == SidebarTab::Retouch && self.overrides[Section::Retouch as usize].is_none() {
-            self.open[Section::Retouch as usize] = true;
-        }
-        for (i, estimate) in estimated.iter().enumerate() {
-            if self.open[i] {
-                remaining -= self.heights[i].unwrap_or(estimate * scale);
-            }
-        }
-        if expand {
-            for section in [
-                Section::Tone,
-                Section::Color,
-                Section::Detail,
-                Section::Sensor,
-                Section::Framing,
-                Section::Split,
-                Section::Retouch,
-                Section::Ai,
-                Section::Output,
-            ] {
-                let i = section as usize;
-                let height = self.heights[i].unwrap_or(estimated[i] * scale);
-                if !self.open[i] && self.overrides[i].is_none() && height + 8. <= remaining {
-                    self.open[i] = true;
-                    remaining -= height;
-                }
-            }
-        }
-    }
-
-    fn show<R>(
-        &mut self,
-        section: Section,
-        active: bool,
+    fn show(
+        self,
         ui: &mut egui::Ui,
-        body: impl FnOnce(&mut egui::Ui) -> R,
-    ) -> Option<egui::CollapsingResponse<R>> {
-        if !self.tab.includes(section) {
-            return None;
-        }
-        let i = section as usize;
-        let card = egui::Frame::new()
+        edits: &Edits,
+        body: impl FnOnce(&mut egui::Ui, bool),
+    ) -> bool {
+        let active = section_active(self, edits);
+        egui::Frame::new()
             .fill(Color32::from_rgb(35, 38, 42))
-            .stroke(egui::Stroke::new(
-                1.,
-                if self.open[i] {
-                    Color32::from_rgb(48, 52, 58)
-                } else {
-                    Color32::from_rgb(40, 43, 48)
-                },
-            ))
-            .corner_radius(6.)
-            .inner_margin(egui::Margin::symmetric(10, 7));
-        let response = card
+            .stroke(egui::Stroke::new(1., Color32::from_rgb(49, 53, 59)))
+            .corner_radius(PANEL_RADIUS)
+            .inner_margin(egui::Margin::symmetric(12, 6))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                let title = egui::RichText::new(section.label()).strong();
+                // Leave room for the disclosure arrow and the edit indicator even at large text sizes.
+                let width = ui.available_width()
+                    - ui.spacing().indent
+                    - ui.spacing().button_padding.x
+                    - 12.;
+                let title = egui::WidgetText::from(egui::RichText::new(self.label()).strong())
+                    .into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Wrap),
+                        width.max(1.),
+                        egui::TextStyle::Button,
+                    );
                 let response = egui::CollapsingHeader::new(title)
-                    .id_salt(section.label())
-                    .open(Some(self.open[i]))
-                    .show(ui, |ui| {
+                    .default_open(matches!(self, Self::Light))
+                    .show_unindented(ui, |ui| {
+                        body(ui, active);
                         ui.add_space(4.);
-                        body(ui)
                     });
                 if active {
-                    let dot_pos = Pos2::new(
-                        ui.max_rect().right() - 6.,
+                    let center = Pos2::new(
+                        ui.max_rect().right() - 4.,
                         response.header_response.rect.center().y,
                     );
-                    ui.painter().circle_filled(dot_pos, 3.5, ACCENT);
+                    ui.painter().circle_filled(center, 3., ACCENT);
                 }
-                if response.header_response.clicked() {
-                    self.overrides[i] = Some(!self.open[i]);
-                    ui.ctx().request_repaint();
-                }
-                if response.fully_open()
-                    && let Some(body) = &response.body_response
-                {
-                    self.heights[i] = Some(body.rect.height() + ui.spacing().item_spacing.y + 16.);
-                }
-                response
+                response.body_returned.is_some()
             })
-            .inner;
-        Some(response)
+            .inner
     }
 }
 
 fn section_active(section: Section, edits: &Edits) -> bool {
-    let neutral = Edits::default();
     match section {
         Section::Light => {
             edits.scene.exposure != 0.
                 || edits.scene.vignette != [0.; 2]
                 || edits.scene.graduated.exposure != 0.
         }
-        Section::Tone => edits.tone != neutral.tone || edits.display.curve != neutral.display.curve,
+        Section::Tone => edits.tone != Default::default(),
+        Section::Curve => edits.display.curve != [[0., 0.], [1., 1.]],
         Section::Color => {
             !matches!(
                 edits.scene.illuminant,
                 crate::calibration::Illuminant::Camera | crate::calibration::Illuminant::Legacy
             ) || edits.scene.calibration != [1.; 3]
-                || edits.scene.mixer != neutral.scene.mixer
+                || edits.scene.mixer != color::IDENTITY
         }
-        Section::Framing => edits.geometry != neutral.geometry || edits.lens.mode != LensMode::Off,
+        Section::Framing => {
+            edits.geometry != Default::default() || edits.lens.mode != LensMode::Off
+        }
         Section::Detail => !edits.detail.is_default(),
         Section::Sensor => edits.raw.hot_pixels || edits.raw.denoise_iso.is_some(),
         Section::Split => edits.display.split_strength > 0.,
@@ -249,7 +140,6 @@ impl Editor {
 
     pub(super) fn controls(&mut self, ui: &mut egui::Ui) {
         let source_image = self.image.clone();
-        let mut sidebar = std::mem::take(&mut self.sidebar);
         let panel = egui::Panel::right("edits")
             .default_size(self.preferences.config.ui.sidebar_width)
             .min_size(300.)
@@ -291,370 +181,15 @@ impl Editor {
                 if self.image.is_some() {
                     self.navigator_controls(ui);
                 }
-                ui.add_space(2.);
-                // Streamlined workspace filter tabs to keep the sidebar uncluttered.
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(23, 25, 28))
-                    .corner_radius(6.)
-                    .inner_margin(egui::Margin::symmetric(4, 3))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.;
-                            for tab in [
-                                SidebarTab::All,
-                                SidebarTab::Develop,
-                                SidebarTab::Geometry,
-                                SidebarTab::Retouch,
-                            ] {
-                                if ui
-                                    .selectable_label(sidebar.tab == tab, tab.label())
-                                    .clicked()
-                                {
-                                    sidebar.tab = tab;
-                                }
-                            }
-                        });
-                    });
                 ui.add_space(4.);
                 let previous = self.edits.clone();
-                sidebar.plan(
-                    ui.available_height(),
-                    self.preferences.config.ui.font_size,
-                    self.preferences.config.ui.expand_sections,
-                    self.framing.panel_open,
-                );
-                let active_light = section_active(Section::Light, &self.edits);
-                let active_tone = section_active(Section::Tone, &self.edits);
-                let active_color = section_active(Section::Color, &self.edits);
-                let active_framing = section_active(Section::Framing, &self.edits);
-                let active_detail = section_active(Section::Detail, &self.edits);
-                let active_sensor = section_active(Section::Sensor, &self.edits);
-                let active_split = section_active(Section::Split, &self.edits);
-                let active_retouch = section_active(Section::Retouch, &self.edits);
-                let active_ai = section_active(Section::Ai, &self.edits);
                 let ctx_for_dialogs = ui.ctx().clone();
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 8.;
+                    ui.spacing_mut().item_spacing.y = 6.;
                     ui.add_enabled_ui(
                         self.image.is_some() && !self.compare && self.busy.is_none(),
                         |ui| {
-                            sidebar.show(Section::Light, active_light, ui, |ui| {
-                                exposure_slider(ui, &mut self.edits.scene.exposure);
-                                egui::CollapsingHeader::new("Vignetting").show(ui, |ui| {
-                                    slider(
-                                        ui,
-                                        &mut self.edits.scene.vignette[0],
-                                        -3.0..=3.0,
-                                        "Vignette",
-                                        " EV",
-                                    );
-                                    slider(
-                                        ui,
-                                        &mut self.edits.scene.vignette[1],
-                                        -3.0..=3.0,
-                                        "Vignette edge",
-                                        " EV",
-                                    );
-                                });
-                                egui::CollapsingHeader::new("Graduated filter")
-                                    .default_open(self.tool == Tool::Graduated)
-                                    .show(ui, |ui| {
-                                        slider(
-                                            ui,
-                                            &mut self.edits.scene.graduated.exposure,
-                                            -4.0..=4.0,
-                                            "Graduated ND",
-                                            " EV",
-                                        );
-                                        if ui
-                                            .selectable_label(
-                                                self.tool == Tool::Graduated,
-                                                "Draw graduated filter",
-                                            )
-                                            .clicked()
-                                        {
-                                            self.toggle_tool(Tool::Graduated);
-                                        }
-                                        if self.edits.scene.graduated.exposure != 0. {
-                                            slider(
-                                                ui,
-                                                &mut self.edits.scene.graduated.angle,
-                                                -180.0..=180.0,
-                                                "Direction",
-                                                "°",
-                                            );
-                                            slider(
-                                                ui,
-                                                &mut self.edits.scene.graduated.center[1],
-                                                0.0..=1.0,
-                                                "Position",
-                                                "",
-                                            );
-                                            slider(
-                                                ui,
-                                                &mut self.edits.scene.graduated.width,
-                                                0.01..=1.0,
-                                                "Transition",
-                                                "",
-                                            );
-                                        }
-                                    });
-                                ui.horizontal_wrapped(|ui| {
-                                    self.module_defaults_button(ui, Module::Light);
-                                    if active_light && ui.small_button("Reset").clicked() {
-                                        let def = &self.preferences.config.defaults.light;
-                                        self.edits.scene.exposure = def.exposure;
-                                        self.edits.scene.vignette = def.vignette;
-                                        self.edits.scene.graduated = Default::default();
-                                    }
-                                });
-                            });
-                            sidebar.show(Section::Tone, active_tone, ui, |ui| {
-                                self.tone_controls(ui);
-                            });
-                            sidebar.show(Section::Color, active_color, ui, |ui| {
-                                self.calibration_controls(ui);
-                                egui::CollapsingHeader::new("Channel mixer").show(ui, |ui| {
-                                    for (label, row) in
-                                        ["R", "G", "B"].into_iter().zip(&mut self.edits.scene.mixer)
-                                    {
-                                        ui.horizontal(|ui| {
-                                            ui.label(label);
-                                            for coefficient in row {
-                                                ui.add(
-                                                    egui::DragValue::new(coefficient)
-                                                        .speed(0.01)
-                                                        .range(-3.0..=3.0),
-                                                );
-                                            }
-                                        });
-                                    }
-                                });
-                                if active_color && ui.small_button("Reset colour").clicked() {
-                                    let default_scene = source_image
-                                        .as_ref()
-                                        .map_or_else(Edits::default, |i| Edits::for_image(i))
-                                        .scene;
-                                    self.edits.scene.illuminant = default_scene.illuminant;
-                                    self.edits.scene.calibration = default_scene.calibration;
-                                    self.edits.scene.mixer = default_scene.mixer;
-                                    self.calibration_status = None;
-                                }
-                            });
-                            let framing_panel =
-                                sidebar.show(Section::Framing, active_framing, ui, |ui| {
-                                    self.framing_controls(ui);
-                                    egui::CollapsingHeader::new("Camera lens corrections").show(
-                                        ui,
-                                        |ui| {
-                                            if let Some(name) = source_image
-                                                .as_ref()
-                                                .and_then(|i| i.metadata.lens_model.as_ref())
-                                            {
-                                                ui.label(
-                                                    egui::RichText::new(name)
-                                                        .small()
-                                                        .color(Color32::GRAY),
-                                                );
-                                            }
-                                            let profile = source_image
-                                                .as_ref()
-                                                .and_then(|i| i.metadata.lens_profile.as_ref());
-                                            let available = profile.is_some_and(|p| {
-                                                p.distortion.is_some()
-                                                    || p.vignette.is_some()
-                                                    || p.has_chromatic_aberration()
-                                            });
-                                            let mut enabled = self.edits.lens.mode != LensMode::Off;
-                                            if ui
-                                                .add_enabled(
-                                                    available,
-                                                    egui::Checkbox::new(
-                                                        &mut enabled,
-                                                        "Camera lens corrections",
-                                                    ),
-                                                )
-                                                .changed()
-                                            {
-                                                self.edits.lens = if enabled {
-                                                    LensEdits {
-                                                        mode: LensMode::EmbeddedV1,
-                                                        distortion: profile.is_some_and(|p| {
-                                                            p.distortion.is_some()
-                                                        }),
-                                                        vignette: profile
-                                                            .is_some_and(|p| p.vignette.is_some()),
-                                                        chromatic_aberration: profile.is_some_and(
-                                                            |p| p.has_chromatic_aberration(),
-                                                        ),
-                                                        auto_frame: true,
-                                                    }
-                                                } else {
-                                                    LensEdits::default()
-                                                };
-                                            }
-                                            if enabled {
-                                                ui.horizontal(|ui| {
-                                                    ui.add_enabled(
-                                                        profile.is_some_and(|p| {
-                                                            p.distortion.is_some()
-                                                        }),
-                                                        egui::Checkbox::new(
-                                                            &mut self.edits.lens.distortion,
-                                                            "Distortion",
-                                                        ),
-                                                    );
-                                                    ui.add_enabled(
-                                                        profile
-                                                            .is_some_and(|p| p.vignette.is_some()),
-                                                        egui::Checkbox::new(
-                                                            &mut self.edits.lens.vignette,
-                                                            "Vignetting",
-                                                        ),
-                                                    );
-                                                });
-                                                ui.add_enabled(
-                                                    profile.is_some_and(|p| {
-                                                        p.has_chromatic_aberration()
-                                                    }),
-                                                    egui::Checkbox::new(
-                                                        &mut self.edits.lens.chromatic_aberration,
-                                                        "Chromatic aberration",
-                                                    ),
-                                                );
-                                                ui.checkbox(
-                                                    &mut self.edits.lens.auto_frame,
-                                                    "Avoid camera correction gaps",
-                                                );
-                                            }
-                                            if let Some(error) =
-                                                source_image.as_ref().and_then(|i| {
-                                                    i.metadata.lens_profile_error.as_ref()
-                                                })
-                                            {
-                                                ui.label(
-                                                    egui::RichText::new(
-                                                        "Camera correction data unavailable",
-                                                    )
-                                                    .small(),
-                                                )
-                                                .on_hover_text(error);
-                                            }
-                                        },
-                                    );
-                                    egui::CollapsingHeader::new("Advanced geometry").show(
-                                        ui,
-                                        |ui| {
-                                            linear_slider(
-                                                ui,
-                                                &mut self.edits.geometry.pitch,
-                                                -65.0..=65.0,
-                                                -84.99..=84.99,
-                                                "Vertical",
-                                                "°",
-                                            );
-                                            linear_slider(
-                                                ui,
-                                                &mut self.edits.geometry.yaw,
-                                                -65.0..=65.0,
-                                                -84.99..=84.99,
-                                                "Horizontal",
-                                                "°",
-                                            );
-                                            linear_slider(
-                                                ui,
-                                                &mut self.edits.geometry.field_of_view,
-                                                10.0..=120.0,
-                                                0.01..=174.99,
-                                                "Field of view",
-                                                "°",
-                                            );
-                                            linear_slider(
-                                                ui,
-                                                &mut self.edits.geometry.scale,
-                                                0.5..=3.0,
-                                                0.01..=32.,
-                                                "Scale",
-                                                "×",
-                                            );
-                                            slider(
-                                                ui,
-                                                &mut self.edits.geometry.shift[0],
-                                                -1.0..=1.0,
-                                                "Shift X",
-                                                "",
-                                            );
-                                            slider(
-                                                ui,
-                                                &mut self.edits.geometry.shift[1],
-                                                -1.0..=1.0,
-                                                "Shift Y",
-                                                "",
-                                            );
-                                            slider(
-                                                ui,
-                                                &mut self.edits.geometry.distortion[0],
-                                                -0.5..=0.5,
-                                                "Distortion",
-                                                "",
-                                            );
-                                            slider(
-                                                ui,
-                                                &mut self.edits.geometry.distortion[1],
-                                                -0.5..=0.5,
-                                                "Distortion edge",
-                                                "",
-                                            );
-                                            slider(
-                                                ui,
-                                                &mut self.edits.geometry.chromatic_aberration[0],
-                                                -0.02..=0.02,
-                                                "Red fringe",
-                                                "",
-                                            );
-                                            slider(
-                                                ui,
-                                                &mut self.edits.geometry.chromatic_aberration[1],
-                                                -0.02..=0.02,
-                                                "Blue fringe",
-                                                "",
-                                            );
-                                            #[cfg(feature = "sam3")]
-                                            ui.checkbox(
-                                                &mut self.perspective_mask,
-                                                "Architecture mask (SAM 3)",
-                                            );
-                                        },
-                                    );
-                                });
-                            if let Some(framing_panel) = framing_panel
-                                && framing_panel.header_response.clicked()
-                            {
-                                self.framing.panel_open = false;
-                            }
-                            sidebar.show(Section::Detail, active_detail, ui, |ui| {
-                                slider(ui, &mut self.edits.detail.sharpen, 0. ..=1., "Sharpen", "");
-                                slider(
-                                    ui,
-                                    &mut self.edits.detail.local_contrast,
-                                    0. ..=1.,
-                                    "Local contrast",
-                                    "",
-                                );
-                                ui.label(
-                                    egui::RichText::new("View at 100% to judge fine detail.")
-                                        .small()
-                                        .color(Color32::GRAY),
-                                );
-                                ui.horizontal_wrapped(|ui| {
-                                    self.module_defaults_button(ui, Module::Detail);
-                                    if active_detail && ui.small_button("Reset").clicked() {
-                                        self.edits.detail = Default::default();
-                                    }
-                                });
-                            });
-                            sidebar.show(Section::Sensor, active_sensor, ui, |ui| {
+                            Section::Sensor.show(ui, &previous, |ui, _| {
                                 ui.add_enabled_ui(
                                     source_image
                                         .as_ref()
@@ -699,7 +234,139 @@ impl Editor {
                                 );
                                 self.module_defaults_button(ui, Module::Sensor);
                             });
-                            sidebar.show(Section::Split, active_split, ui, |ui| {
+                            Section::Framing.show(ui, &previous, |ui, _| self.framing_controls(ui));
+                            Section::Light.show(ui, &previous, |ui, active| {
+                                exposure_slider(ui, &mut self.edits.scene.exposure);
+                                egui::CollapsingHeader::new("Vignetting").show_unindented(
+                                    ui,
+                                    |ui| {
+                                        slider(
+                                            ui,
+                                            &mut self.edits.scene.vignette[0],
+                                            -3.0..=3.0,
+                                            "Vignette",
+                                            " EV",
+                                        );
+                                        slider(
+                                            ui,
+                                            &mut self.edits.scene.vignette[1],
+                                            -3.0..=3.0,
+                                            "Vignette edge",
+                                            " EV",
+                                        );
+                                    },
+                                );
+                                egui::CollapsingHeader::new("Graduated filter").show_unindented(
+                                    ui,
+                                    |ui| {
+                                        slider(
+                                            ui,
+                                            &mut self.edits.scene.graduated.exposure,
+                                            -4.0..=4.0,
+                                            "Graduated ND",
+                                            " EV",
+                                        );
+                                        if ui
+                                            .selectable_label(
+                                                self.tool == Tool::Graduated,
+                                                "Draw graduated filter",
+                                            )
+                                            .clicked()
+                                        {
+                                            self.toggle_tool(Tool::Graduated);
+                                        }
+                                        if self.edits.scene.graduated.exposure != 0. {
+                                            slider(
+                                                ui,
+                                                &mut self.edits.scene.graduated.angle,
+                                                -180.0..=180.0,
+                                                "Direction",
+                                                "°",
+                                            );
+                                            slider(
+                                                ui,
+                                                &mut self.edits.scene.graduated.center[1],
+                                                0.0..=1.0,
+                                                "Position",
+                                                "",
+                                            );
+                                            slider(
+                                                ui,
+                                                &mut self.edits.scene.graduated.width,
+                                                0.01..=1.0,
+                                                "Transition",
+                                                "",
+                                            );
+                                        }
+                                    },
+                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    self.module_defaults_button(ui, Module::Light);
+                                    if active && ui.button("Reset").clicked() {
+                                        let def = &self.preferences.config.defaults.light;
+                                        self.edits.scene.exposure = def.exposure;
+                                        self.edits.scene.vignette = def.vignette;
+                                        self.edits.scene.graduated = Default::default();
+                                    }
+                                });
+                            });
+                            Section::Color.show(ui, &previous, |ui, active| {
+                                self.calibration_controls(ui);
+                                egui::CollapsingHeader::new("Channel mixer").show_unindented(
+                                    ui,
+                                    |ui| {
+                                        for (label, row) in ["R", "G", "B"]
+                                            .into_iter()
+                                            .zip(&mut self.edits.scene.mixer)
+                                        {
+                                            ui.horizontal(|ui| {
+                                                ui.label(label);
+                                                for coefficient in row {
+                                                    ui.add(
+                                                        egui::DragValue::new(coefficient)
+                                                            .speed(0.01)
+                                                            .range(-3.0..=3.0),
+                                                    );
+                                                }
+                                            });
+                                        }
+                                    },
+                                );
+                                if active && ui.button("Reset colour").clicked() {
+                                    let default_scene = source_image
+                                        .as_ref()
+                                        .map_or_else(Edits::default, |i| Edits::for_image(i))
+                                        .scene;
+                                    self.edits.scene.illuminant = default_scene.illuminant;
+                                    self.edits.scene.calibration = default_scene.calibration;
+                                    self.edits.scene.mixer = default_scene.mixer;
+                                    self.calibration_status = None;
+                                }
+                            });
+                            Section::Tone.show(ui, &previous, |ui, _| {
+                                self.tone_controls(ui);
+                            });
+                            Section::Retouch.show(ui, &previous, |ui, _| {
+                                ui.horizontal(|ui| {
+                                    for (tool, label) in
+                                        [(Tool::Clone, "Clone"), (Tool::Heal, "Heal")]
+                                    {
+                                        if ui.selectable_label(self.tool == tool, label).clicked() {
+                                            self.toggle_tool(tool);
+                                        }
+                                    }
+                                });
+                                slider(ui, &mut self.radius, 0.002..=0.15, "Brush size", "");
+                                slider(ui, &mut self.feather, 0.0..=1.0, "Feather", "");
+                                ui.label(format!("{} strokes", self.edits.display.retouch.len()));
+                                if ui.button("Clear retouch").clicked() {
+                                    self.edits.display.retouch.clear();
+                                }
+                            });
+                            Section::Curve.show(ui, &previous, |ui, _| {
+                                curve_editor(ui, &mut self.edits.display.curve);
+                            });
+                            Section::Split.show(ui, &previous, |ui, active| {
                                 slider(
                                     ui,
                                     &mut self.edits.display.split_strength,
@@ -715,31 +382,14 @@ impl Editor {
                                     ui.label("Highlights");
                                     ui.color_edit_button_rgb(&mut self.edits.display.highlights);
                                 });
-                                if active_split && ui.small_button("Reset split toning").clicked() {
+                                if active && ui.button("Reset split toning").clicked() {
                                     let neutral = Edits::default().display;
                                     self.edits.display.split_strength = neutral.split_strength;
                                     self.edits.display.shadows = neutral.shadows;
                                     self.edits.display.highlights = neutral.highlights;
                                 }
                             });
-                            sidebar.show(Section::Retouch, active_retouch, ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    for (tool, label) in
-                                        [(Tool::Clone, "Clone"), (Tool::Heal, "Heal")]
-                                    {
-                                        if ui.selectable_label(self.tool == tool, label).clicked() {
-                                            self.toggle_tool(tool);
-                                        }
-                                    }
-                                });
-                                slider(ui, &mut self.radius, 0.002..=0.15, "Brush size", "");
-                                slider(ui, &mut self.feather, 0.0..=1.0, "Feather", "");
-                                ui.label(format!("{} strokes", self.edits.display.retouch.len()));
-                                if ui.small_button("Clear retouch").clicked() {
-                                    self.edits.display.retouch.clear();
-                                }
-                            });
-                            sidebar.show(Section::Ai, active_ai, ui, |ui| {
+                            self.sidebar.ai_open = Section::Ai.show(ui, &previous, |ui, _| {
                                 let stale = self.ai_fills_stale();
                                 ui.add_enabled_ui(cfg!(feature = "moebius"), |ui| {
                                     if ui
@@ -810,14 +460,35 @@ impl Editor {
                                     "{} generated layers",
                                     self.edits.display.synthesis.len()
                                 ));
-                                if ui.small_button("Clear selection").clicked() {
+                                if ui.button("Clear selection").clicked() {
                                     self.mask.clear();
                                 }
-                                if ui.small_button("Clear generated fills").clicked() {
+                                if ui.button("Clear generated fills").clicked() {
                                     self.edits.display.synthesis.clear();
                                 }
                             });
-                            sidebar.show(Section::Output, false, ui, |ui| {
+                            Section::Detail.show(ui, &previous, |ui, active| {
+                                slider(ui, &mut self.edits.detail.sharpen, 0. ..=1., "Sharpen", "");
+                                slider(
+                                    ui,
+                                    &mut self.edits.detail.local_contrast,
+                                    0. ..=1.,
+                                    "Local contrast",
+                                    "",
+                                );
+                                ui.label(
+                                    egui::RichText::new("View at 100% to judge fine detail.")
+                                        .small()
+                                        .color(Color32::GRAY),
+                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    self.module_defaults_button(ui, Module::Detail);
+                                    if active && ui.button("Reset").clicked() {
+                                        self.edits.detail = Default::default();
+                                    }
+                                });
+                            });
+                            Section::Output.show(ui, &previous, |ui, _| {
                                 egui::ComboBox::from_label("Export color")
                                     .selected_text(format!("{:?}", self.space))
                                     .show_ui(ui, |ui| {
@@ -845,7 +516,7 @@ impl Editor {
                                     self.choose_display_profile(&ctx_for_dialogs);
                                 }
                                 if self.profile.is_some()
-                                    && ui.small_button("Use automatic display colour").clicked()
+                                    && ui.button("Use automatic display colour").clicked()
                                 {
                                     self.profile = None;
                                 }
@@ -879,7 +550,14 @@ impl Editor {
                                 );
                             });
                             ui.add_space(4.);
-                            if ui.small_button("Reset all edits").clicked() {
+                            if ui
+                                .add(
+                                    egui::Button::new("Reset all edits")
+                                        .min_size(Vec2::new(ui.available_width(), 0.)),
+                                )
+                                .on_hover_text("Restore this photo’s default edits")
+                                .clicked()
+                            {
                                 self.edits =
                                     source_image.as_ref().map_or_else(Edits::default, |i| {
                                         self.preferences.config.defaults.for_image(i)
@@ -920,55 +598,22 @@ impl Editor {
                 }
             });
         let width = panel.response.rect.width();
-        if sidebar
-            .last_width
-            .is_some_and(|last| (width - last).abs() > 0.5)
-        {
-            sidebar.heights = [None; 10];
-        }
         if ui.input(|i| i.pointer.primary_down())
-            && sidebar
+            && self
+                .sidebar
                 .last_width
                 .is_some_and(|last| (width - last).abs() > 0.5)
         {
-            sidebar.resizing = true;
+            self.sidebar.resizing = true;
         }
-        if sidebar.resizing && !ui.input(|i| i.pointer.primary_down()) {
-            sidebar.resizing = false;
+        if self.sidebar.resizing && !ui.input(|i| i.pointer.primary_down()) {
+            self.sidebar.resizing = false;
             let mut config = self.preferences.config.clone();
             config.ui.sidebar_width = width.clamp(300., 720.);
             if let Err(error) = self.preferences.save(config) {
                 self.error = Some(format!("{error:#}"));
             }
         }
-        sidebar.last_width = Some(width);
-        self.sidebar = sidebar;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn height_budget_expands_sections_and_keeps_manual_choices() {
-        let mut sidebar = Sidebar::default();
-        sidebar.plan(600., 18., true, false);
-        assert!(sidebar.open[Section::Light as usize]);
-        assert!(!sidebar.open[Section::Color as usize]);
-        let compact = sidebar.open.iter().filter(|v| **v).count();
-        sidebar.plan(1800., 18., true, false);
-        assert!(sidebar.open[Section::Color as usize]);
-        assert!(sidebar.open[Section::Detail as usize]);
-        assert!(sidebar.open.iter().filter(|v| **v).count() > compact);
-        sidebar.overrides[Section::Color as usize] = Some(false);
-        sidebar.overrides[Section::Sensor as usize] = Some(true);
-        sidebar.plan(2400., 18., true, false);
-        assert!(!sidebar.open[Section::Color as usize]);
-        sidebar.plan(600., 18., true, false);
-        assert!(sidebar.open[Section::Sensor as usize]);
-        sidebar.plan(2400., 18., false, true);
-        assert!(sidebar.open[Section::Framing as usize]);
-        assert!(!sidebar.open[Section::Detail as usize]);
+        self.sidebar.last_width = Some(width);
     }
 }

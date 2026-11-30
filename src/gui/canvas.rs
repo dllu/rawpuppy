@@ -266,7 +266,7 @@ impl Editor {
                         egui::Stroke::new(1., ACCENT),
                     );
                 }
-                if !self.compare && (self.tool == Tool::Mask || self.sidebar.shows_ai()) {
+                if !self.compare && (self.tool == Tool::Mask || self.sidebar.ai_open) {
                     for dab in &self.mask {
                         let c = self.edits.geometry.crop;
                         let point = [c[0] + dab.center[0] * c[2], c[1] + dab.center[1] * c[3]];
@@ -488,6 +488,12 @@ impl Editor {
                 self.loading_photo_overlay(ui, panel_rect);
                 self.canvas_activity_overlays(ui, panel_rect);
             });
+    }
+
+    pub(super) fn fit_to_screen(&mut self) {
+        self.zoom = 1.;
+        self.center = [0.5; 2];
+        self.changed();
     }
 
     pub(super) fn actual_pixels(&mut self) {

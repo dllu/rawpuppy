@@ -146,6 +146,80 @@ pub(super) fn format_elapsed(seconds: f32) -> Option<String> {
     }
 }
 
+/// Lay out actions and metrics first so a long message only uses the space left over.
+fn progress_row(
+    ui: &mut egui::Ui,
+    message: impl FnOnce(&mut egui::Ui),
+    trailing: impl FnOnce(&mut egui::Ui),
+) {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            trailing(ui);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), message);
+        });
+    });
+}
+
+fn progress_detail(ui: &mut egui::Ui, stage: &str, seconds: f32, fraction: Option<f32>) {
+    progress_row(
+        ui,
+        |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(stage).small()).truncate());
+        },
+        |ui| {
+            if let Some(elapsed) = format_elapsed(seconds) {
+                ui.label(egui::RichText::new(elapsed).small().color(Color32::GRAY));
+            }
+            if let Some(fraction) = fraction {
+                let percent = fraction.clamp(0., 1.) * 100.;
+                ui.label(
+                    egui::RichText::new(format!("{percent:.0}%"))
+                        .small()
+                        .color(ACCENT),
+                );
+            }
+        },
+    );
+}
+
+fn centered_progress_card(
+    ui: &mut egui::Ui,
+    area: Rect,
+    title: &str,
+    stage: &str,
+    seconds: f32,
+    fraction: Option<f32>,
+) {
+    egui::Area::new(egui::Id::new("canvas-progress-card"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(area.center())
+        .pivot(egui::Align2::CENTER_CENTER)
+        .show(ui.ctx(), |ui| {
+            let frame = egui::Frame::new()
+                .fill(Color32::from_rgb(33, 36, 40))
+                .stroke(egui::Stroke::new(1., Color32::from_rgb(60, 64, 70)))
+                .corner_radius(PANEL_RADIUS)
+                .inner_margin(egui::Margin::symmetric(18, 12))
+                .shadow(egui::Shadow {
+                    offset: [0, 8],
+                    blur: 24,
+                    spread: 0,
+                    color: Color32::from_black_alpha(120),
+                });
+            frame.show(ui, |ui| {
+                ui.set_width((area.width() - frame.total_margin().sum().x).clamp(1., 420.));
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.add(egui::Label::new(egui::RichText::new(title).strong()).wrap());
+                });
+                progress_detail(ui, stage, seconds, None);
+                let (bar, _) = ui
+                    .allocate_exact_size(Vec2::new(ui.available_width(), 5.), egui::Sense::hover());
+                progress_bar(ui, bar, fraction, 2.5);
+            });
+        });
+}
+
 impl Editor {
     /// Whether any visible background activity should animate in the UI.
     pub(super) fn has_visible_activity(&self) -> bool {
@@ -201,67 +275,14 @@ impl Editor {
         ui.painter()
             .rect_filled(area, 0., Color32::from_rgba_unmultiplied(16, 18, 20, 175));
 
-        egui::Area::new(egui::Id::new("photo-loading-card"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(area.center())
-            .pivot(egui::Align2::CENTER_CENTER)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(33, 36, 40))
-                    .stroke(egui::Stroke::new(1., Color32::from_rgb(60, 64, 70)))
-                    .corner_radius(10.)
-                    .inner_margin(egui::Margin::symmetric(24, 18))
-                    .shadow(egui::Shadow {
-                        offset: [0, 8],
-                        blur: 24,
-                        spread: 0,
-                        color: Color32::from_black_alpha(120),
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width(340.);
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.add_space(4.);
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&task.title)
-                                            .strong()
-                                            .color(Color32::from_rgb(240, 242, 245)),
-                                    )
-                                    .truncate(),
-                                );
-                                if let Some(elapsed) = format_elapsed(task.elapsed_secs()) {
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                egui::RichText::new(elapsed)
-                                                    .small()
-                                                    .color(Color32::GRAY),
-                                            );
-                                        },
-                                    );
-                                }
-                            });
-                            ui.add_space(6.);
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&task.stage)
-                                        .small()
-                                        .color(Color32::from_rgb(175, 180, 188)),
-                                )
-                                .truncate(),
-                            );
-                            ui.add_space(8.);
-                            let (bar_rect, _) = ui.allocate_exact_size(
-                                Vec2::new(ui.available_width(), 6.),
-                                egui::Sense::hover(),
-                            );
-                            progress_bar(ui, bar_rect, task.fraction, 3.);
-                        });
-                    });
-            });
+        centered_progress_card(
+            ui,
+            area,
+            &task.title,
+            &task.stage,
+            task.elapsed_secs(),
+            task.fraction,
+        );
     }
 
     /// Floating non-obtrusive activity pills over the canvas for slow operations,
@@ -281,7 +302,7 @@ impl Editor {
                     egui::Frame::new()
                         .fill(Color32::from_rgba_unmultiplied(32, 35, 39, 242))
                         .stroke(egui::Stroke::new(1., ACCENT.gamma_multiply(0.55)))
-                        .corner_radius(8.)
+                        .corner_radius(PANEL_RADIUS)
                         .inner_margin(egui::Margin::symmetric(14, 10))
                         .shadow(egui::Shadow {
                             offset: [0, 4],
@@ -290,59 +311,31 @@ impl Editor {
                             color: Color32::from_black_alpha(100),
                         })
                         .show(ui, |ui| {
-                            ui.set_min_width(280.);
-                            ui.set_max_width(420.);
+                            ui.set_width((area.width() - 32.).clamp(1., 420.));
                             ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(
-                                        egui::RichText::new(&task.title)
-                                            .strong()
-                                            .color(Color32::from_rgb(240, 242, 245)),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if task.cancel.is_some()
-                                                && ui.small_button("Cancel").clicked()
-                                            {
-                                                cancel_requested = true;
-                                            }
-                                            if let Some(elapsed) =
-                                                format_elapsed(task.elapsed_secs())
-                                            {
-                                                ui.label(
-                                                    egui::RichText::new(elapsed)
-                                                        .small()
-                                                        .color(Color32::GRAY),
-                                                );
-                                            }
-                                        },
-                                    );
-                                });
-                                ui.add_space(4.);
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(&task.stage)
-                                            .small()
-                                            .color(Color32::from_rgb(180, 185, 192)),
-                                    );
-                                    if let Some(frac) = task.fraction {
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    egui::RichText::new(format!(
-                                                        "{:.0}%",
-                                                        frac.clamp(0., 1.) * 100.
-                                                    ))
-                                                    .small()
-                                                    .color(ACCENT),
-                                                );
-                                            },
+                                progress_row(
+                                    ui,
+                                    |ui| {
+                                        ui.spinner();
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&task.title).strong(),
+                                            )
+                                            .truncate(),
                                         );
-                                    }
-                                });
+                                    },
+                                    |ui| {
+                                        if task.cancel.is_some() && ui.button("Cancel").clicked() {
+                                            cancel_requested = true;
+                                        }
+                                    },
+                                );
+                                progress_detail(
+                                    ui,
+                                    &task.stage,
+                                    task.elapsed_secs(),
+                                    task.fraction,
+                                );
                                 ui.add_space(5.);
                                 let (bar_rect, _) = ui.allocate_exact_size(
                                     Vec2::new(ui.available_width(), 5.),
@@ -369,7 +362,7 @@ impl Editor {
                     egui::Frame::new()
                         .fill(Color32::from_rgba_unmultiplied(32, 35, 39, 238))
                         .stroke(egui::Stroke::new(1., Color32::from_rgb(66, 70, 78)))
-                        .corner_radius(7.)
+                        .corner_radius(PANEL_RADIUS)
                         .inner_margin(egui::Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.set_width(230.);
@@ -399,66 +392,14 @@ impl Editor {
             // 3. Initial render (no texture yet): centered card over empty canvas;
             // subsequent renders: subtle top-right pill that never obscures the photo.
             if self.texture.is_none() && self.hdr_texture.is_none() {
-                egui::Area::new(egui::Id::new("initial-preview-card"))
-                    .order(egui::Order::Foreground)
-                    .fixed_pos(area.center())
-                    .pivot(egui::Align2::CENTER_CENTER)
-                    .show(ui.ctx(), |ui| {
-                        egui::Frame::new()
-                            .fill(Color32::from_rgba_unmultiplied(33, 36, 40, 240))
-                            .stroke(egui::Stroke::new(1., Color32::from_rgb(60, 64, 70)))
-                            .corner_radius(10.)
-                            .inner_margin(egui::Margin::symmetric(22, 16))
-                            .shadow(egui::Shadow {
-                                offset: [0, 8],
-                                blur: 22,
-                                spread: 0,
-                                color: Color32::from_black_alpha(110),
-                            })
-                            .show(ui, |ui| {
-                                ui.set_width(340.);
-                                ui.vertical(|ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spinner();
-                                        ui.add_space(4.);
-                                        ui.label(
-                                            egui::RichText::new("Rendering preview")
-                                                .strong()
-                                                .color(Color32::from_rgb(240, 242, 245)),
-                                        );
-                                        if let Some(elapsed) =
-                                            format_elapsed(flight.started.elapsed().as_secs_f32())
-                                        {
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    ui.label(
-                                                        egui::RichText::new(elapsed)
-                                                            .small()
-                                                            .color(Color32::GRAY),
-                                                    );
-                                                },
-                                            );
-                                        }
-                                    });
-                                    ui.add_space(6.);
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new("Preparing compute pipeline…")
-                                                .small()
-                                                .color(Color32::from_rgb(175, 180, 188)),
-                                        )
-                                        .truncate(),
-                                    );
-                                    ui.add_space(8.);
-                                    let (bar_rect, _) = ui.allocate_exact_size(
-                                        Vec2::new(ui.available_width(), 5.),
-                                        egui::Sense::hover(),
-                                    );
-                                    progress_bar(ui, bar_rect, None, 2.5);
-                                });
-                            });
-                    });
+                centered_progress_card(
+                    ui,
+                    area,
+                    "Rendering preview",
+                    "Preparing compute pipeline…",
+                    flight.started.elapsed().as_secs_f32(),
+                    None,
+                );
             } else {
                 let pos = Pos2::new(area.right() - 14., area.top() + 14.);
                 egui::Area::new(egui::Id::new("preview-working-pill"))
@@ -469,7 +410,7 @@ impl Editor {
                         egui::Frame::new()
                             .fill(Color32::from_rgba_unmultiplied(30, 33, 37, 225))
                             .stroke(egui::Stroke::new(1., Color32::from_rgb(58, 62, 68)))
-                            .corner_radius(6.)
+                            .corner_radius(PANEL_RADIUS)
                             .inner_margin(egui::Margin::symmetric(10, 6))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
@@ -501,7 +442,7 @@ impl Editor {
                     egui::Frame::new()
                         .fill(Color32::from_rgba_unmultiplied(32, 35, 39, 240))
                         .stroke(egui::Stroke::new(1., ACCENT.gamma_multiply(0.5)))
-                        .corner_radius(8.)
+                        .corner_radius(PANEL_RADIUS)
                         .inner_margin(egui::Margin::symmetric(12, 8))
                         .shadow(egui::Shadow {
                             offset: [0, 4],
@@ -527,25 +468,7 @@ impl Editor {
                                     );
                                 });
                                 ui.add_space(3.);
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(&export.stage)
-                                            .small()
-                                            .color(Color32::from_rgb(175, 180, 188)),
-                                    );
-                                    if let Some(elapsed) = format_elapsed(export.elapsed_secs()) {
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    egui::RichText::new(elapsed)
-                                                        .small()
-                                                        .color(Color32::GRAY),
-                                                );
-                                            },
-                                        );
-                                    }
-                                });
+                                progress_detail(ui, &export.stage, export.elapsed_secs(), None);
                                 ui.add_space(4.);
                                 let (bar_rect, _) = ui.allocate_exact_size(
                                     Vec2::new(ui.available_width(), 4.),

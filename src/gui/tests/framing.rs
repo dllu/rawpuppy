@@ -26,6 +26,7 @@ fn frame(app: &mut Editor, ctx: &egui::Context, time: f64, events: Vec<egui::Eve
             ..Default::default()
         },
         |ui| {
+            app.canvas_shortcuts(ui);
             app.controls(ui);
             app.canvas(ui);
         },
@@ -148,7 +149,7 @@ fn aspect_locked_corner_and_edge_drags_stay_inside_the_canvas() {
 }
 #[test]
 fn perspective_segments_can_be_drawn_edited_deleted_and_restored_on_a_corrected_view() {
-    let (mut app, ctx, _) = editor();
+    let (mut app, ctx, _requests) = editor();
     app.edits.geometry.pitch = 12.;
     app.edits.geometry.rotation = 3.;
     app.set_tool(Tool::Perspective);
@@ -160,6 +161,10 @@ fn perspective_segments_can_be_drawn_edited_deleted_and_restored_on_a_corrected_
     assert_eq!(app.edits.geometry.guides.len(), 1);
     assert_eq!(app.history.undo_len(), 1);
     let guide = app.edits.geometry.guides[0].clone();
+    frame(&mut app, &ctx, 0.35, vec![key(egui::Key::Delete)]);
+    assert!(app.edits.geometry.guides.is_empty());
+    app.undo();
+    assert_eq!(app.edits.geometry.guides, std::slice::from_ref(&guide));
     let mut geometry = crate::geometry::Geometry::compile(&app.edits.geometry, 600, 400).unwrap();
     geometry.crop = crate::geometry::subrect(app.framing.render_crop, app.viewport);
     let expected = geometry.map([0.34, 0.85], 1).unwrap();
@@ -481,32 +486,45 @@ fn shift_wheel_changes_brush_size_without_zooming_or_editing_the_photo() {
 }
 
 #[test]
-fn switching_framing_tools_restores_inactive_section_visibility() {
+fn manual_sections_survive_resizing_and_switching_canvas_tools() {
     let (mut app, ctx, _) = editor();
-    let mut draw_controls = |tool, time| {
+    let mut draw = |tool, height, time, events| {
         app.set_tool(tool);
         let mut output = ctx.run_ui(
             egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., height))),
                 time: Some(time),
+                events,
                 ..Default::default()
             },
-            |ui| app.framing_controls(ui),
+            |ui| app.controls(ui),
         );
         output.textures_delta.clear();
         output
-            .shapes
-            .into_iter()
-            .filter_map(|shape| match shape.shape {
-                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
     };
-    let crop = draw_controls(Tool::Crop, 0.);
-    assert!(crop.iter().any(|text| text == "Aspect ratio"));
-    let guides = draw_controls(Tool::Perspective, 1.);
-    assert!(guides.iter().any(|text| text == "Auto vertical"));
-    assert!(guides.iter().all(|text| text != "Aspect ratio"));
+    let first = draw(Tool::Crop, 1600., 0., vec![]);
+    assert!(text_rect(&first, |s| s == "Override denoising ISO").is_none());
+    assert!(text_rect(&first, |s| s == "Lens corrections").is_none());
+    let geometry = text_rect(&first, |s| s == "Crop & geometry")
+        .unwrap()
+        .center();
+    let press = |pos| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            button(pos, true, egui::PointerButton::Primary),
+        ]
+    };
+    let release = |pos| vec![button(pos, false, egui::PointerButton::Primary)];
+    draw(Tool::Crop, 1600., 0.1, press(geometry));
+    draw(Tool::Crop, 1600., 0.2, release(geometry));
+    let opened = draw(Tool::Crop, 1600., 0.5, vec![]);
+    let crop = text_rect(&opened, |s| s == "Crop").unwrap().center();
+    assert!(text_rect(&opened, |s| s == "Aspect ratio").is_none());
+    draw(Tool::Crop, 1600., 0.6, press(crop));
+    draw(Tool::Crop, 1600., 0.7, release(crop));
+    let switched = draw(Tool::Perspective, 940., 1., vec![]);
+    assert!(text_rect(&switched, |s| s == "Aspect ratio").is_some());
+    assert!(text_rect(&switched, |s| s == "Auto vertical").is_none());
 }
 
 #[test]

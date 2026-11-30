@@ -1,5 +1,8 @@
 //! Direct manipulation of corrected crops and lens-corrected perspective evidence.
-use super::*;
+use super::{
+    sliders::{linear_slider, slider},
+    *,
+};
 use crate::{
     edits::{CameraIntrinsics, GuideAxis, PerspectiveGuide},
     geometry::{FULL_FRAME, Geometry, subrect},
@@ -101,7 +104,6 @@ pub(super) struct Framing {
     pub fine_grid: bool,
     pub render_crop: [f32; 4],
     bounds: Option<BoundsCache>,
-    pub panel_open: bool,
     aspect: Aspect,
     portrait: bool,
     auto_crop: AutoCrop,
@@ -118,7 +120,6 @@ impl Default for Framing {
             fine_grid: false,
             render_crop: FULL_FRAME,
             bounds: None,
-            panel_open: false,
             aspect: Aspect::Free,
             portrait: false,
             auto_crop: AutoCrop::Off,
@@ -261,19 +262,152 @@ impl Editor {
             return;
         };
 
-        let current = self.tool;
-        let section = |title, tool| {
-            let active = current == tool;
-            // The forced-open tool view has its own state. Returning to Pan
-            // restores the sections the user opened by hand.
-            egui::CollapsingHeader::new(title)
-                .id_salt((title, active))
-                .open(active.then_some(true))
-        };
-        section("Crop", Tool::Crop).show(ui, |ui| self.crop_controls(ui, &image));
-        section("Straighten & rotate", Tool::Straighten).show(ui, |ui| self.rotation_controls(ui));
-        section("Perspective", Tool::Perspective)
-            .show(ui, |ui| self.perspective_controls(ui, &image));
+        egui::CollapsingHeader::new("Lens corrections")
+            .show_unindented(ui, |ui| self.lens_controls(ui, &image));
+        egui::CollapsingHeader::new("Straighten & rotate")
+            .show_unindented(ui, |ui| self.rotation_controls(ui));
+        egui::CollapsingHeader::new("Perspective")
+            .show_unindented(ui, |ui| self.perspective_controls(ui, &image));
+        egui::CollapsingHeader::new("Advanced geometry")
+            .show_unindented(ui, |ui| self.advanced_geometry_controls(ui));
+        egui::CollapsingHeader::new("Crop")
+            .show_unindented(ui, |ui| self.crop_controls(ui, &image));
+    }
+
+    fn lens_controls(&mut self, ui: &mut egui::Ui, image: &SensorImage) {
+        if let Some(name) = image.metadata.lens_model.as_ref() {
+            ui.label(egui::RichText::new(name).small().color(Color32::GRAY));
+        }
+        let profile = image.metadata.lens_profile.as_ref();
+        let available = profile.is_some_and(|p| {
+            p.distortion.is_some() || p.vignette.is_some() || p.has_chromatic_aberration()
+        });
+        let mut enabled = self.edits.lens.mode != LensMode::Off;
+        if ui
+            .add_enabled(
+                available,
+                egui::Checkbox::new(&mut enabled, "Camera lens corrections"),
+            )
+            .changed()
+        {
+            self.edits.lens = if enabled {
+                LensEdits {
+                    mode: LensMode::EmbeddedV1,
+                    distortion: profile.is_some_and(|p| p.distortion.is_some()),
+                    vignette: profile.is_some_and(|p| p.vignette.is_some()),
+                    chromatic_aberration: profile.is_some_and(|p| p.has_chromatic_aberration()),
+                    auto_frame: true,
+                }
+            } else {
+                LensEdits::default()
+            };
+        }
+        if enabled {
+            ui.horizontal(|ui| {
+                ui.add_enabled(
+                    profile.is_some_and(|p| p.distortion.is_some()),
+                    egui::Checkbox::new(&mut self.edits.lens.distortion, "Distortion"),
+                );
+                ui.add_enabled(
+                    profile.is_some_and(|p| p.vignette.is_some()),
+                    egui::Checkbox::new(&mut self.edits.lens.vignette, "Vignetting"),
+                );
+            });
+            ui.add_enabled(
+                profile.is_some_and(|p| p.has_chromatic_aberration()),
+                egui::Checkbox::new(
+                    &mut self.edits.lens.chromatic_aberration,
+                    "Chromatic aberration",
+                ),
+            );
+            ui.checkbox(
+                &mut self.edits.lens.auto_frame,
+                "Avoid camera correction gaps",
+            );
+        }
+        if let Some(error) = &image.metadata.lens_profile_error {
+            ui.label(egui::RichText::new("Camera correction data unavailable").small())
+                .on_hover_text(error);
+        }
+        slider(
+            ui,
+            &mut self.edits.geometry.distortion[0],
+            -0.5..=0.5,
+            "Distortion",
+            "",
+        );
+        slider(
+            ui,
+            &mut self.edits.geometry.distortion[1],
+            -0.5..=0.5,
+            "Distortion edge",
+            "",
+        );
+        slider(
+            ui,
+            &mut self.edits.geometry.chromatic_aberration[0],
+            -0.02..=0.02,
+            "Red fringe",
+            "",
+        );
+        slider(
+            ui,
+            &mut self.edits.geometry.chromatic_aberration[1],
+            -0.02..=0.02,
+            "Blue fringe",
+            "",
+        );
+    }
+
+    fn advanced_geometry_controls(&mut self, ui: &mut egui::Ui) {
+        linear_slider(
+            ui,
+            &mut self.edits.geometry.pitch,
+            -65.0..=65.0,
+            -84.99..=84.99,
+            "Vertical",
+            "°",
+        );
+        linear_slider(
+            ui,
+            &mut self.edits.geometry.yaw,
+            -65.0..=65.0,
+            -84.99..=84.99,
+            "Horizontal",
+            "°",
+        );
+        linear_slider(
+            ui,
+            &mut self.edits.geometry.field_of_view,
+            10.0..=120.0,
+            0.01..=174.99,
+            "Field of view",
+            "°",
+        );
+        linear_slider(
+            ui,
+            &mut self.edits.geometry.scale,
+            0.5..=3.0,
+            0.01..=32.,
+            "Scale",
+            "×",
+        );
+        slider(
+            ui,
+            &mut self.edits.geometry.shift[0],
+            -1.0..=1.0,
+            "Shift X",
+            "",
+        );
+        slider(
+            ui,
+            &mut self.edits.geometry.shift[1],
+            -1.0..=1.0,
+            "Shift Y",
+            "",
+        );
+        #[cfg(feature = "sam3")]
+        ui.checkbox(&mut self.perspective_mask, "Architecture mask (SAM 3)");
     }
 
     fn crop_controls(&mut self, ui: &mut egui::Ui, image: &SensorImage) {
@@ -284,7 +418,7 @@ impl Editor {
             {
                 self.toggle_tool(Tool::Crop);
             }
-            if ui.small_button("Reset crop").clicked() {
+            if ui.button("Reset crop").clicked() {
                 self.edits.geometry.crop = self.framing.corrected_bounds(image, &self.edits);
                 self.edits.geometry.crop_aspect = None;
                 self.sync_framing_aspect();
@@ -378,11 +512,11 @@ impl Editor {
             {
                 self.toggle_tool(Tool::Straighten);
             }
-            if ui.small_button("−90°").clicked() {
+            if ui.button("−90°").clicked() {
                 self.edits.geometry.rotation =
                     crate::geometry::wrap_rotation(self.edits.geometry.rotation - 90.);
             }
-            if ui.small_button("+90°").clicked() {
+            if ui.button("+90°").clicked() {
                 self.edits.geometry.rotation =
                     crate::geometry::wrap_rotation(self.edits.geometry.rotation + 90.);
             }
@@ -436,15 +570,8 @@ impl Editor {
                     ui.selectable_value(&mut guide.axis, GuideAxis::Vertical, "Vertical");
                     ui.selectable_value(&mut guide.axis, GuideAxis::Horizontal, "Horizontal");
                 });
-                if ui.small_button("Remove selected line").clicked()
-                    || (!ui.ctx().text_edit_focused()
-                        && ui
-                            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)))
-                {
-                    self.finish_edit_gesture();
-                    self.framing.guide_drag = None;
-                    self.edits.geometry.guides.remove(index);
-                    self.framing.selected = None;
+                if ui.button("Remove selected line").clicked() {
+                    self.remove_guide(index);
                 }
             }
             ui.horizontal(|ui| {
@@ -457,7 +584,7 @@ impl Editor {
             });
         }
         egui::CollapsingHeader::new("Camera geometry")
-            .show(ui, |ui| self.camera_controls(ui, image));
+            .show_unindented(ui, |ui| self.camera_controls(ui, image));
         let guides = &self.edits.geometry.guides;
         if !guides.is_empty() {
             ui.label(
@@ -475,7 +602,7 @@ impl Editor {
                 ))
                 .small(),
             );
-            if ui.small_button("Clear guides").clicked() {
+            if ui.button("Clear guides").clicked() {
                 self.edits.geometry.guides.clear();
                 self.framing.selected = None;
             }
@@ -540,6 +667,25 @@ impl Editor {
                 self.edits.geometry.field_of_view = fov;
             }
         }
+    }
+
+    pub(super) fn delete_selected_guide(&mut self) {
+        if let Some(index) = self
+            .framing
+            .selected
+            .filter(|&i| i < self.edits.geometry.guides.len())
+        {
+            let previous = self.edits.clone();
+            self.remove_guide(index);
+            self.remember(previous);
+        }
+    }
+
+    fn remove_guide(&mut self, index: usize) {
+        self.finish_edit_gesture();
+        self.framing.guide_drag = None;
+        self.edits.geometry.guides.remove(index);
+        self.framing.selected = None;
     }
 
     pub(super) fn framing_overlay(
@@ -708,11 +854,8 @@ impl Editor {
         if response.clicked_by(egui::PointerButton::Secondary)
             && let Some((index, _)) = hit
         {
-            self.finish_edit_gesture();
-            self.framing.guide_drag = None;
             let previous = self.edits.clone();
-            self.edits.geometry.guides.remove(index);
-            self.framing.selected = None;
+            self.remove_guide(index);
             self.remember(previous);
         }
         if ui.input(|i| i.pointer.primary_pressed())

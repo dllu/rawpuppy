@@ -84,11 +84,6 @@ impl Editor {
         self.stroke_recorded = false;
         self.brush_stroke = BrushStroke::default();
         self.tool = tool;
-        self.framing.panel_open = matches!(tool, Tool::Crop | Tool::Perspective | Tool::Straighten);
-        if self.framing.panel_open {
-            self.sidebar
-                .ensure_section_visible(controls::Section::Framing);
-        }
         if tool != Tool::View {
             self.set_compare(false);
         }
@@ -170,9 +165,7 @@ impl Editor {
             return;
         }
         if plain(egui::Key::F) {
-            self.zoom = 1.;
-            self.center = [0.5; 2];
-            self.changed();
+            self.fit_to_screen();
         }
         if plain(egui::Key::Num1) {
             self.actual_pixels();
@@ -181,6 +174,9 @@ impl Editor {
             self.framing.show_grid = !self.framing.show_grid;
         }
         if self.busy.is_none() {
+            if self.tool == Tool::Perspective && plain(egui::Key::Delete) {
+                self.delete_selected_guide();
+            }
             if plain(egui::Key::B) {
                 self.set_compare(!self.compare);
             }
@@ -200,7 +196,7 @@ impl Editor {
         ui.horizontal_wrapped(|ui| {
             egui::Frame::new()
                 .fill(Color32::from_rgb(28, 30, 34))
-                .corner_radius(6.)
+                .corner_radius(PANEL_RADIUS)
                 .inner_margin(egui::Margin::symmetric(4, 2))
                 .show(ui, |ui| {
                     ui.add_enabled_ui(self.busy.is_none(), |ui| {
@@ -231,41 +227,7 @@ impl Editor {
             ui.add_space(4.);
             egui::Frame::new()
                 .fill(Color32::from_rgb(28, 30, 34))
-                .corner_radius(6.)
-                .inner_margin(egui::Margin::symmetric(4, 2))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.;
-                        if ui
-                            .selectable_label(self.zoom <= 1.001, "Fit")
-                            .on_hover_text("Fit to screen · F")
-                            .clicked()
-                        {
-                            self.zoom = 1.;
-                            self.center = [0.5; 2];
-                            self.changed();
-                        }
-                        let actual_percent =
-                            self.fit_scale * self.zoom * ui.ctx().pixels_per_point() * 100.;
-                        let is_actual = self.zoom > 1.001 && (actual_percent - 100.).abs() < 1.5;
-                        let zoom_label = if self.zoom <= 1.001 || is_actual {
-                            "100%".to_string()
-                        } else {
-                            format!("{actual_percent:.0}%")
-                        };
-                        if ui
-                            .selectable_label(is_actual, zoom_label)
-                            .on_hover_text("Actual pixels · 1")
-                            .clicked()
-                        {
-                            self.actual_pixels();
-                        }
-                    });
-                });
-            ui.add_space(4.);
-            egui::Frame::new()
-                .fill(Color32::from_rgb(28, 30, 34))
-                .corner_radius(6.)
+                .corner_radius(PANEL_RADIUS)
                 .inner_margin(egui::Margin::symmetric(4, 2))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -289,7 +251,9 @@ impl Editor {
                             |ui| {
                                 self.grid_controls(ui);
                             },
-                        );
+                        )
+                        .response
+                        .on_hover_text("Grid visibility and style · G");
                     });
                 });
         });
@@ -320,13 +284,13 @@ impl Editor {
         egui::Frame::new()
             .fill(Color32::from_rgb(46, 38, 33))
             .stroke(egui::Stroke::new(1., ACCENT.gamma_multiply(0.7)))
-            .corner_radius(5.)
+            .corner_radius(PANEL_RADIUS)
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new(title).strong().color(ACCENT));
-                    if ui.small_button(exit).clicked() {
+                    if ui.button(exit).clicked() {
                         self.set_compare(false);
                         self.set_tool(Tool::View);
                     }

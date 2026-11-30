@@ -20,6 +20,9 @@ use std::{
 
 const ACCENT: Color32 = Color32::from_rgb(225, 150, 100);
 
+const CONTROL_RADIUS: u8 = 5;
+const PANEL_RADIUS: u8 = 8;
+
 mod activity;
 mod adjustments;
 mod agx;
@@ -203,7 +206,11 @@ impl Editor {
         visuals.panel_fill = Color32::from_rgb(29, 31, 34);
         visuals.window_fill = Color32::from_rgb(35, 37, 40);
         visuals.extreme_bg_color = Color32::from_rgb(20, 22, 24);
+        visuals.window_corner_radius = egui::CornerRadius::same(PANEL_RADIUS);
+        visuals.menu_corner_radius = egui::CornerRadius::same(PANEL_RADIUS);
         visuals.selection.bg_fill = ACCENT.gamma_multiply(0.4);
+        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(49, 53, 59);
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(62, 67, 74);
         visuals.widgets.active.bg_fill = ACCENT.gamma_multiply(0.6);
         // Selectable buttons omit the idle frame; a hover border would otherwise
         // add layout space. Use fill/text feedback with identical metrics.
@@ -214,6 +221,7 @@ impl Editor {
             &mut visuals.widgets.active,
             &mut visuals.widgets.open,
         ] {
+            widget.corner_radius = egui::CornerRadius::same(CONTROL_RADIUS);
             widget.bg_stroke.width = 0.;
             widget.expansion = 0.;
         }

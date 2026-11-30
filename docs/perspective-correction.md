@@ -14,9 +14,10 @@ footprint when applying perspective.
 
 ## On-image controls
 
-Select **Guides** above the photograph or press `P`. Its sidebar section
-opens automatically. **Find guides** detects features without applying a correction,
-the automatic correction buttons also expose the features used by their fit.
+Select **Guides** above the photograph or press `P` to draw on the image.
+Open **Perspective** under **Crop & geometry** for detection and fitting controls.
+**Find guides** detects features for review. The automatic correction buttons also
+expose the features used by their fit.
 Blue segments represent vertical features, amber represents horizontal features,
 and gray segments are excluded. Choose **Draw vertical** or **Draw horizontal**,
 then drag on the image to add a segment. Click a line to select it, drag an
@@ -45,8 +46,9 @@ aberration. Fixed ratios are retained exactly. The work and memory are
 independent of RAW resolution. Generated corner fills do not affect the search.
 
 The main camera inputs are focal length and physical sensor width/height.
-**Advanced geometry** keeps rotation, pitch/yaw, field of view, scale, shifts and
-manual lens coefficients available, closed by default. The rendering pipeline
+**Lens corrections** includes the manual distortion and fringe adjustments.
+**Straighten & rotate** controls roll. **Advanced geometry** provides pitch,
+yaw, field of view, scale and shifts. The rendering pipeline
 continues to use the single composed backward homography.
 
 ## CLI and detector

@@ -9,10 +9,10 @@ directory on first launch:
 | macOS | `~/Library/Application Support/rawpuppy/config.toml` |
 | Windows | `%APPDATA%\rawpuppy\config.toml` |
 
-**Preferences…** changes font size, sidebar width and automatic section expansion.
+**Preferences…** changes font size and sidebar width.
 Font and width values use logical points, so monitor scaling still applies.
-Dragging the sidebar divider also saves its width. Sections expand when there is
-space; clicking a section keeps your choice for the rest of the session.
+Dragging the sidebar divider also saves its width. Light starts open. Click a
+section header to change its state for the session.
 The sidebar scrolls whenever the visible controls exceed the window height.
 
 The initial configuration is:
@@ -21,7 +21,6 @@ The initial configuration is:
 [ui]
 font_size = 18.0
 sidebar_width = 420.0
-expand_sections = true
 
 [defaults.light]
 exposure = 0.7
@@ -42,9 +41,9 @@ hot_pixels = false
 # recover_highlights = true
 ```
 
-**Save as default** in Light, Color calibration, Detail and Sensor saves the
+**Save as default** in Light, Tone mapping, Detail and Sensor saves the
 corresponding values for future photos. Light saves exposure and vignetting;
-Color saves saturation; Detail saves both amounts; Sensor saves hot-pixel
+Tone mapping saves saturation. Detail saves both amounts. Sensor saves hot-pixel
 correction, the denoising ISO override and the highlight recovery setting.
 Illuminant, channel calibration, geometry, graduated filters, retouch and generated
 fills remain photo-specific.
@@ -61,7 +60,7 @@ the file intact until settings are saved from the UI. Saves validate the setting
 and replace the file atomically.
 
 Slider tracks fill the sidebar width, with labels and numeric inputs above them.
-Exposure dragging covers −2 to +2 EV; its numeric input accepts −32 to +32 EV.
+Exposure dragging covers −4 to +4 EV; its numeric input accepts −32 to +32 EV.
 Displaying values outside a slider's track never clamps them. Rotation dragging
 covers −5° to +5°, with unrestricted numeric entry. The **Grid** menu above the
 image contains visibility and style controls; `G` toggles visibility directly.

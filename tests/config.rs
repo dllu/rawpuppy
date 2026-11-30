@@ -34,7 +34,7 @@ fn preferences_are_created_roundtrip_and_merge_partial_tables() {
 
     std::fs::write(
         &path,
-        "[ui]\nfont_size = 20\n[defaults.light]\nexposure = 1.2\n[defaults.detail]\nlocal_contrast = 0.1\n",
+        "[ui]\nfont_size = 20\nexpand_sections = true\n[defaults.light]\nexposure = 1.2\n[defaults.detail]\nlocal_contrast = 0.1\n",
     )
     .unwrap();
     let partial = Config::load_from(&path).unwrap();
@@ -44,6 +44,13 @@ fn preferences_are_created_roundtrip_and_merge_partial_tables() {
     assert_eq!(partial.defaults.detail.sharpen, 0.2);
     assert_eq!(partial.defaults.detail.local_contrast, 0.1);
     assert_eq!(partial.defaults.color.saturation, 1.05);
+    partial.save_to(&path).unwrap();
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("expand_sections")
+    );
+    assert_eq!(Config::load_from(&path).unwrap(), partial);
 }
 
 #[test]

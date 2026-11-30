@@ -59,8 +59,8 @@ pub(super) fn apply_style(ctx: &egui::Context, settings: &UiSettings) {
         style.text_styles.get_mut(&text_style).unwrap().size = size * factor;
     }
     style.spacing.item_spacing = Vec2::new(10., 8.);
-    style.spacing.button_padding = Vec2::new(12., 6.);
-    style.spacing.interact_size.y = size + 12.;
+    style.spacing.button_padding = Vec2::new(10., 4.);
+    style.spacing.interact_size.y = size + 10.;
     ctx.set_style_of(egui::Theme::Dark, style);
 }
 
@@ -81,7 +81,7 @@ impl Editor {
         } else {
             "Save as default"
         };
-        if ui.small_button(label).on_hover_text(hint).clicked() {
+        if ui.button(label).on_hover_text(hint).clicked() {
             let mut config = self.preferences.config.clone();
             config.defaults.capture(module, &self.edits);
             match self.preferences.save(config) {
@@ -102,7 +102,6 @@ impl Editor {
                 ui.label("Sidebar width");
                 ui.add(egui::DragValue::new(&mut self.preferences.draft.sidebar_width).range(300. ..=720.).speed(1.).suffix(" pt"));
             });
-            ui.checkbox(&mut self.preferences.draft.expand_sections, "Expand sections when there is room");
             ui.separator();
             ui.label("Save module defaults from Light, Tone mapping, Detail or Sensor. They apply to photos without saved edits and to Reset all edits.");
             ui.label("Light saves exposure and vignetting. Tone mapping saves saturation.");
@@ -118,7 +117,6 @@ impl Editor {
                             apply_style(ctx, &self.preferences.config.ui);
                             // Panel widths are normally retained by egui between frames.
                             ctx.data_mut(|d| d.remove::<egui::containers::panel::PanelState>(egui::Id::new("edits")));
-                            self.sidebar.reset_measurements();
                             self.status = "Preferences saved".into();
                         }
                         Err(error) => self.error = Some(format!("{error:#}")),

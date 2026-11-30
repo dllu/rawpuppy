@@ -8,7 +8,7 @@ The angle is shown while drawing. Very short drags are ignored. Escape cancels;
 a completed line is one undo step. Perspective estimates and line leveling share
 the same rotation value.
 
-Rotation is near the top of **Perspective & crop**, with a fine ±5° slider and
+Under **Crop & geometry**, **Straighten & rotate** has a fine ±5° slider and
 0.1° keyboard/numeric-drag steps. Numeric entry accepts larger angles, and ±90°
 buttons handle quarter turns. Viewing a precise automatic estimate preserves its
 full stored precision. The other geometry angle sliders also use 0.1° steps.

@@ -78,7 +78,7 @@ pub(super) fn curve_editor(ui: &mut egui::Ui, points: &mut Vec<[f32; 2]>) -> Rec
             .small()
             .color(Color32::GRAY),
     );
-    if ui.small_button("Reset curve").clicked() {
+    if ui.button("Reset curve").clicked() {
         *points = vec![[0., 0.], [1., 1.]];
         ui.data_mut(|data| data.remove::<usize>(dragged_point));
     }

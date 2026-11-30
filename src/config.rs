@@ -24,14 +24,16 @@ pub struct UiSettings {
     /// Logical points, independent of monitor scale.
     pub font_size: f32,
     pub sidebar_width: f32,
-    pub expand_sections: bool,
+    // Accept the retired setting in existing preferences.
+    #[serde(rename = "expand_sections", skip_serializing)]
+    legacy_expand_sections: serde::de::IgnoredAny,
 }
 impl Default for UiSettings {
     fn default() -> Self {
         Self {
             font_size: 18.,
             sidebar_width: 420.,
-            expand_sections: true,
+            legacy_expand_sections: serde::de::IgnoredAny,
         }
     }
 }

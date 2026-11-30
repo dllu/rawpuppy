@@ -30,9 +30,6 @@ impl Editor {
             }
             self.saturation_control(ui);
         }
-        egui::CollapsingHeader::new("Display curve").show(ui, |ui| {
-            curve_editor(ui, &mut self.edits.display.curve);
-        });
     }
 
     fn agx_controls(&mut self, ui: &mut egui::Ui) {
@@ -96,7 +93,7 @@ impl Editor {
         );
         agx.clamp_pivot();
         linear_slider(ui, &mut agx.contrast, 0.5..=5., 0.1..=8., "Contrast", "");
-        egui::CollapsingHeader::new("Curve shaping").show(ui, |ui| {
+        egui::CollapsingHeader::new("Curve shaping").show_unindented(ui, |ui| {
             plot_curve(ui, agx);
             control(ui, &mut agx.toe_power, 0.5..=8., "Toe power", "");
             control(ui, &mut agx.shoulder_power, 0.5..=8., "Shoulder power", "");
@@ -115,7 +112,7 @@ impl Editor {
                 "",
             );
         });
-        egui::CollapsingHeader::new("Advanced curve").show(ui, |ui| {
+        egui::CollapsingHeader::new("Advanced curve").show_unindented(ui, |ui| {
             control(ui, &mut agx.range_margin, 0. ..=1., "Auto range margin", "").on_hover_text(
                 "Expands the measured range in stops around mid-gray. 0.1 adds 10%.",
             );
@@ -146,7 +143,7 @@ impl Editor {
                 control(ui, &mut agx.gamma, 0.5..=8., "Curve gamma", "");
             }
         });
-        egui::CollapsingHeader::new("Look").show(ui, |ui| {
+        egui::CollapsingHeader::new("Look").show_unindented(ui, |ui| {
             let agx = &mut self.edits.tone.agx;
             control(ui, &mut agx.slope, 0. ..=2., "Slope", "");
             control(ui, &mut agx.lift, -0.5..=0.5, "Lift", "");
@@ -155,8 +152,8 @@ impl Editor {
             self.saturation_control(ui);
         });
         egui::CollapsingHeader::new("Primaries")
-            .show(ui, |ui| primaries(ui, &mut self.edits.tone.agx.primaries));
-        if ui.small_button("Reset AgX").clicked() {
+            .show_unindented(ui, |ui| primaries(ui, &mut self.edits.tone.agx.primaries));
+        if ui.button("Reset AgX").clicked() {
             self.edits.tone.agx = AgxEdits::default();
             self.edits.tone.saturation = self.preferences.config.defaults.color.saturation;
         }
@@ -251,7 +248,7 @@ fn plot_curve(ui: &mut egui::Ui, agx: &AgxEdits) {
 }
 
 fn primaries(ui: &mut egui::Ui, p: &mut Primaries) {
-    if ui.small_button("Reset primaries").clicked() {
+    if ui.button("Reset primaries").clicked() {
         *p = Primaries::default();
     }
     ui.checkbox(&mut p.disabled, "Disable primary adjustments");
@@ -268,7 +265,7 @@ fn primaries(ui: &mut egui::Ui, p: &mut Primaries) {
                 ui.selectable_value(&mut p.base, DisplayP3, "Display P3");
                 ui.selectable_value(&mut p.base, Srgb, "sRGB");
             });
-        egui::CollapsingHeader::new("Before tone mapping").show(ui, |ui| {
+        egui::CollapsingHeader::new("Before tone mapping").show_unindented(ui, |ui| {
             for (i, name) in ["Red", "Green", "Blue"].iter().enumerate() {
                 control(
                     ui,
@@ -286,10 +283,10 @@ fn primaries(ui: &mut egui::Ui, p: &mut Primaries) {
                 );
             }
         });
-        egui::CollapsingHeader::new("After tone mapping").show(ui, |ui| {
+        egui::CollapsingHeader::new("After tone mapping").show_unindented(ui, |ui| {
             ui.checkbox(&mut p.reverse_all, "Reverse input adjustments");
             if !p.reverse_all {
-                if ui.small_button("Copy from input").clicked() {
+                if ui.button("Copy from input").clicked() {
                     p.purity = p.attenuation;
                     p.reversal = p.rotation;
                     p.purity_master = 1.;

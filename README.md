@@ -83,11 +83,11 @@ Eligible coherent CUDA devices share the existing sensor/output allocations;
 
 In the editor, drop a photo to open it. Scroll over the photo to zoom at the
 pointer, drag to pan, press `F` to fit, `1` for actual pixels, and `B` to compare.
-Double-click any slider track or label to reset it, and use the sidebar tabs (`All`,
-`Develop`, `Geometry`, `Retouch`) to focus the controls. Exports run in the background
+The sidebar follows processing order from **Sensor** to **Output & display**.
+Click a module to open or close it. Double-click a slider track or label to reset it. Exports run in the background
 without blocking editing, and slow tasks show live progress bars with cancellation (`Esc`).
 Use the **Navigator** under the histogram to pan or zoom from the whole-image
-preview. Edits save automatically. `Ctrl/Cmd S` flushes immediately. Undo with
+preview. Its zoom menu offers **Fit to screen** and **Actual pixels**. Edits save automatically. `Ctrl/Cmd S` flushes immediately. Undo with
 `Ctrl/Cmd Z`. Clone/heal uses Alt-click to choose a source. A custom monitor ICC
 can be selected in the editor or passed with `edit --display-profile monitor.icc`.
 Automatic display selection and platform policies are described in [display color](docs/display-color.md).

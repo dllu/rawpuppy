@@ -127,7 +127,7 @@ impl Editor {
         if let Some(status) = &self.calibration_status {
             ui.label(egui::RichText::new(status).small());
         }
-        egui::CollapsingHeader::new("Fine channel gains").show(ui, |ui| {
+        egui::CollapsingHeader::new("Fine channel gains").show_unindented(ui, |ui| {
             for (value, name) in self
                 .edits
                 .scene

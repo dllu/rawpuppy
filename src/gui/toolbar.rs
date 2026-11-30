@@ -113,7 +113,7 @@ impl Editor {
                             egui::Frame::new()
                                 .fill(Color32::from_rgb(44, 38, 34))
                                 .stroke(egui::Stroke::new(1., ACCENT.gamma_multiply(0.5)))
-                                .corner_radius(5.)
+                                .corner_radius(PANEL_RADIUS)
                                 .inner_margin(egui::Margin::symmetric(8, 3))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
@@ -138,11 +138,10 @@ impl Editor {
                 egui::Frame::new()
                     .fill(ui.visuals().panel_fill)
                     .stroke(egui::Stroke::new(1., Color32::from_rgb(40, 43, 48)))
-                    .inner_margin(egui::Margin::symmetric(0, 0)),
+                    .inner_margin(egui::Margin::symmetric(14, 0)),
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.add_space(14.);
                     if self.has_visible_activity() {
                         let fraction = self
                             .busy_activity
@@ -160,20 +159,6 @@ impl Editor {
                         activity::progress_bar(ui, bar_rect, fraction, 3.);
                         ui.add_space(6.);
                     }
-                    let shortcuts =
-                        "C crop  ·  S straighten  ·  G grid  ·  B compare  ·  F fit  ·  1 100%";
-                    let help_width = ui
-                        .painter()
-                        .layout_no_wrap(
-                            shortcuts.into(),
-                            egui::TextStyle::Small.resolve(ui.style()),
-                            Color32::GRAY,
-                        )
-                        .size()
-                        .x;
-                    let show_help = ui.available_width() > help_width + 380.;
-                    let status_width =
-                        ui.available_width() - if show_help { help_width + 30. } else { 12. };
                     let status_text = if self.busy.is_none()
                         && self.texture.is_none()
                         && self.hdr_texture.is_none()
@@ -188,26 +173,12 @@ impl Editor {
                     } else {
                         Color32::GRAY
                     };
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(status_width.max(1.), ui.available_height()),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.set_min_width(status_width.max(1.));
-                            ui.set_max_width(status_width.max(1.));
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(status_text).small().color(status_color),
-                                )
-                                .truncate(),
-                            );
-                        },
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(status_text).small().color(status_color),
+                        )
+                        .truncate(),
                     );
-                    if show_help {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add_space(14.);
-                            ui.label(egui::RichText::new(shortcuts).small().color(Color32::GRAY));
-                        });
-                    }
                 });
             });
     }

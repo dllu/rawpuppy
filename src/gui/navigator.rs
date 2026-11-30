@@ -123,17 +123,50 @@ impl Navigator {
 impl Editor {
     pub(super) fn navigator_controls(&mut self, ui: &mut egui::Ui) {
         let was_open = self.navigator.open;
-        let caption = if self.zoom == 1. {
-            "Navigator · Fit".into()
-        } else {
-            let scale = self.fit_scale * self.zoom * ui.ctx().pixels_per_point();
-            format!("Navigator · {:.0}%", 100. * scale)
-        };
-        let response = egui::CollapsingHeader::new(caption)
-            .id_salt("navigator")
-            .default_open(true)
-            .show(ui, |ui| self.navigator_view(ui));
-        self.navigator.open = response.body_returned.is_some();
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            ui.make_persistent_id("navigator"),
+            true,
+        );
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            state.show_toggle_button(ui, egui::collapsing_header::paint_default_icon);
+            if ui
+                .add(egui::Label::new("Navigator").sense(egui::Sense::click()))
+                .clicked()
+            {
+                state.toggle(ui);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let percent = self.fit_scale * self.zoom * ui.ctx().pixels_per_point() * 100.;
+                egui::ComboBox::from_id_salt("navigator_zoom")
+                    .width(0.)
+                    .selected_text(format!("{percent:.0}%"))
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(self.zoom == 1., "Fit to screen")
+                            .on_hover_text("Fit to screen · F")
+                            .clicked()
+                        {
+                            self.fit_to_screen();
+                            ui.close();
+                        }
+                        if ui
+                            .selectable_label((percent - 100.).abs() < 0.5, "Actual pixels")
+                            .on_hover_text("Actual pixels · 1")
+                            .clicked()
+                        {
+                            self.actual_pixels();
+                            ui.close();
+                        }
+                    })
+                    .response
+                    .on_hover_text("Zoom · F to fit · 1 for actual pixels");
+            });
+        });
+        self.navigator.open = state
+            .show_body_unindented(ui, |ui| self.navigator_view(ui))
+            .is_some();
         if self.navigator.open && !was_open {
             self.preview_pending = true;
         }
