@@ -64,7 +64,9 @@ class Engine:
         if stream.cuda_stream not in self.contexts:
             context = self.engine.create_execution_context()
             if context is None:
-                raise RuntimeError("TensorRT could not allocate an execution context")
+                raise torch.OutOfMemoryError(
+                    "TensorRT could not allocate an execution context"
+                )
             self.contexts[stream.cuda_stream] = context
         context = self.contexts[stream.cuda_stream]
         for name, value in zip(self.inputs, inputs, strict=True):

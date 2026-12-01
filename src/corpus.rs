@@ -54,7 +54,20 @@ fn connection(endpoint: &Endpoint) -> Result<BufReader<TcpStream>> {
     Ok(reader)
 }
 
+fn lock_file(path: &Path) -> Result<File> {
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
 fn worker(root: &Path) -> Result<BufReader<TcpStream>> {
+    // Elect one launcher even when several editors encounter a cold cache together.
+    let _startup = lock_file(&root.join("inference.lock"))?;
     let endpoint_file = root.join("endpoint.json");
     if let Ok(bytes) = fs::read(&endpoint_file)
         && let Ok(endpoint) = serde_json::from_slice(&bytes)
@@ -120,12 +133,19 @@ fn infer(
     root: &Path,
     job: &Path,
     parameters: &Parameters,
+    bayer: &[f32],
+    deferred_input: bool,
     progress: &mut impl FnMut([usize; 2]),
-) -> Result<()> {
+) -> Result<BufReader<TcpStream>> {
+    let write_input = || fs::write(job.join("bayer"), bytemuck::cast_slice(bayer));
+    if !deferred_input {
+        write_input()?;
+    }
     let mut reader = worker(root)?;
     #[derive(Serialize)]
     struct Request<'a> {
         job: &'a Path,
+        deferred_input: bool,
         #[serde(flatten)]
         params: &'a Parameters,
     }
@@ -133,11 +153,13 @@ fn infer(
         reader.get_mut(),
         &Request {
             job,
+            deferred_input,
             params: parameters,
         },
     )?;
     reader.get_mut().write_all(b"\n")?;
     let mut line = String::new();
+    let mut awaiting_input = deferred_input;
     loop {
         line.clear();
         (&mut reader).take(65536).read_line(&mut line)?;
@@ -147,6 +169,13 @@ fn infer(
                 root.join("worker.log").display()
             )
         })?;
+        if reply["stage_input"] == true {
+            ensure!(awaiting_input, "Unexpected AI reconstruction input request");
+            write_input()?;
+            reader.get_mut().write_all(b"staged\n")?;
+            awaiting_input = false;
+            continue;
+        }
         if let Some(tiles) = reply.get("tiles") {
             progress(serde_json::from_value(tiles.clone())?);
             continue;
@@ -154,6 +183,7 @@ fn infer(
         if let Some(error) = reply.get("error") {
             bail!("AI reconstruction inference: {error}")
         }
+        ensure!(!awaiting_input, "Worker did not request the Bayer input");
         let backend = reply["backend"]
             .as_str()
             .context("Invalid AI reconstruction response")?;
@@ -169,7 +199,7 @@ fn infer(
             "AI joint demosaicing and denoising · {:?} · {backend}",
             parameters.preset
         );
-        return Ok(());
+        return Ok(reader);
     }
 }
 
@@ -212,6 +242,13 @@ fn prune(root: &Path, keep: &Path) -> Result<()> {
             && item.metadata()?.modified()?.elapsed().unwrap_or_default()
                 > Duration::from_secs(86400)
         {
+            // Orphaned jobs from a killed editor can be reclaimed. A very large
+            // reconstruction (or a long queue) can also survive past this age.
+            match File::options().write(true).open(path.join("live.lock")) {
+                Ok(lease) if lease.try_lock().is_err() => continue,
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => continue,
+                _ => {}
+            }
             let _ = fs::remove_dir_all(&path);
         }
         if path.extension().is_none_or(|ext| ext != "rgb") {
@@ -305,24 +342,30 @@ pub(crate) fn reconstruct_with_progress(
         .update(&serde_json::to_vec(&params)?)
         .update_rayon(bytemuck::cast_slice(&source.data));
     progress([0, 0]);
-    let entry = root.join(format!("{}.rgb", hash.finalize().to_hex()));
+    let key = hash.finalize().to_hex();
+    let entry = root.join(format!("{key}.rgb"));
     let data = if let Some(data) = cached(&entry, size) {
         data
     } else {
-        // A killed editor releases this OS lock. Recheck after waiting for another editor.
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(root.join("inference.lock"))?;
-        lock.lock()?;
+        // Bound the number of persistent lock files. A collision just queues a
+        // different result behind this one. The OS releases locks on client exit.
+        let bucket = &key[..3];
+        let _key_lock = lock_file(&root.join(format!("key-{bucket}.lock")))?;
         if let Some(data) = cached(&entry, size) {
             data
         } else {
             let job = tempfile::Builder::new().prefix("job-").tempdir_in(&root)?;
-            fs::write(job.path().join("bayer"), bytemuck::cast_slice(&source.data))?;
-            infer(&root, job.path(), &params, &mut progress)?;
+            let _lease = lock_file(&job.path().join("live.lock"))?;
+            // Closing this socket returns the worker's memory reservation after
+            // the editor has allocated and verified the full-resolution RGB.
+            let admission = infer(
+                &root,
+                job.path(),
+                &params,
+                &source.data,
+                manifest["deferred_input"] == true,
+                &mut progress,
+            )?;
             let result = job.path().join("rgb");
             let mut file = File::options().read(true).append(true).open(&result)?;
             ensure!(
@@ -330,8 +373,11 @@ pub(crate) fn reconstruct_with_progress(
                 "Incomplete AI reconstruction output"
             );
             let (data, digest) = read_pixels(&mut file, size)?;
+            // Older editors may hold inference.lock while waiting in this queue.
+            drop(admission);
             file.write_all(digest.as_bytes())?;
             drop(file);
+            let _cache_lock = lock_file(&root.join("inference.lock"))?;
             if entry.exists() {
                 fs::remove_file(&entry)?;
             }

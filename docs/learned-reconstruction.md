@@ -27,7 +27,7 @@ cargo build --release
 target/release/rawpuppy edit photograph.raf
 ```
 
-Run setup again when upgrading from an earlier reconstruction runtime. The sky correction reuses the installed weights and compatible GPU plans. Reopen a Bayer RAW to rebuild its cached pixels with the saved edits. Regenerate any removal or corner fills made from the earlier reconstruction before exporting.
+Run setup again when upgrading from an earlier reconstruction runtime. Version 1.3 installs the parallel queue and reuses the weights and compatible GPU plans. The first open after upgrading rebuilds the cached RGB with the saved edits. If you are upgrading from before the smooth-sky correction in version 1.2, regenerate removal and corner fills made with those earlier pixels before exporting.
 
 Setup provisions a private Python 3.12 environment, verifies both restoration checkpoints and their shared backbone, and runs inference with each preset. Fast ships with Rawpuppy. Setup downloads Quality (126 MiB) from the upstream release. To supply a previously downloaded copy, pass `--quality-weights /path/to/quality.safetensors`. First-time GPU plan compilation can take several minutes. Editing and switching presets work offline after setup. Rerun setup after changing the GPU or driver. [Release weights](https://github.com/dllu/demosaic/releases/tag/models-1) · [License notices](../runtime/licenses)
 
@@ -51,7 +51,17 @@ rawpuppy export photograph.raf print.tif --reconstruction quality --denoise-iso 
 
 ## Shared engine and disk cache
 
-Editors and CLI exports share one on-demand worker per user and release. It serializes inference, keeps the last-used model resident and exits after five minutes idle. An uncached request for the other preset switches the resident model. A cache hit loads camera RGB directly in Rust, even when the worker has exited. Concurrent requests for the same uncached result share the first reconstruction.
+Open each photo in its own Rawpuppy instance. Editors and CLI exports share one on-demand queue per user and release. On a Linux NVIDIA GB10 with TensorRT, up to **four different photos** can run inference at once. Additional photos wait in the queue. Each inference process keeps its last-used preset warm, and the service exits after five minutes idle. Other devices run one reconstruction at a time.
+
+```sh
+./launch.sh first.raf &
+./launch.sh second.raf &
+wait
+```
+
+Before admitting a GB10 photo, the worker checks available unified memory, Linux cgroup limits, sensor dimensions and outstanding requests. It budgets for the editor to read back the RGB and targets 8 GiB of system headroom. Under pressure it reduces concurrency, releases idle models if needed and reports the memory required if a single photo still cannot fit. A recoverable allocation failure gets one retry on its own. [GB10 throughput measurements](2026-11-30-parallel-reconstruction.md)
+
+A cache hit loads camera RGB directly in Rust, even when the worker has exited. Concurrent requests for the same uncached result share the first reconstruction.
 
 The cache lives under `rawpuppy/corpus` in the platform cache directory. An absolute `XDG_CACHE_HOME` overrides the default. Defaults are `~/.cache` on Linux, `~/Library/Caches` on macOS and `%LOCALAPPDATA%` on Windows. The versioned subdirectory holds the device profiles, reusable plans, `worker.log` and completed `*.rgb` results.
 

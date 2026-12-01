@@ -35,6 +35,8 @@ Linux X11 windows also require `libxkbcommon-x11-0` at runtime.
 
 Bayer RAW editing uses AI joint demosaicing and denoising. **Fast** is the default.
 Choose **Quality** under **Sensor** for fine detail or a large print.
+On a GB10, open each photo in its own editor window or launch multiple exports.
+They share a memory-aware queue for up to four parallel reconstructions.
 Install uv, obtain access to its DINOv3 backbone, then run the one-time setup
 before opening a RAW. Setup selects the local accelerator and primes its plans.
 [Model setup and device support](docs/learned-reconstruction.md)

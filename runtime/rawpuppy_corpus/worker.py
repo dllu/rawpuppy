@@ -6,11 +6,14 @@ import os
 import secrets
 import socket
 import sys
+import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 
 from . import RECONSTRUCTION_VERSION
+from .admission import PhotoBudget, working_bytes
 
 
 def reflect(indices, length):
@@ -110,78 +113,153 @@ def develop(engine, directory, spec, progress):
                 output.write(words)
 
 
+# Each inference process runs one photo at a time. TensorRT bindings, streams,
+# PyTorch precision settings and the cached model are local to that process.
+_engine = None
+
+
+def reconstruct_photo(directory, request, installed, conn):
+    global _engine
+    import torch
+
+    try:
+        preset = request.get("preset", "fast")
+        if _engine is None or _engine.preset != preset:
+            _engine = None
+            from .engine import Engine
+
+            device_changed = "Compute device changed. Run python3 tools/install_reconstruction.py again"
+            if installed.get("device") == "NVIDIA GB10" and (
+                not torch.cuda.is_available()
+                or torch.cuda.get_device_name() != "NVIDIA GB10"
+            ):
+                raise RuntimeError(device_changed)
+            engine = Engine(
+                directory.parent,
+                preset=preset,
+                trt=installed["backend"] == "TensorRT",
+                trt_tile=installed["tile"],
+                batch=installed.get("batch", 1),
+                vulkan=installed["backend"] == "Vulkan",
+            )
+            if engine.label != installed["backend"]:
+                raise RuntimeError(device_changed)
+            _engine = engine
+
+        def progress(done, total):
+            conn.sendall(json.dumps({"tiles": [done, total]}).encode() + b"\n")
+
+        develop(_engine, directory, request, progress)
+        return torch.cuda.memory_reserved() if _engine.trt else 0
+    except torch.OutOfMemoryError as exc:
+        # A plain exception crosses the process boundary without importing Torch
+        # (and its accelerator runtime) into the lightweight socket server.
+        raise MemoryError(str(exc)) from None
+
+
+def serve_photo(conn, request, root, profiles, budget):
+    directory = Path(request["job"]).resolve()
+    if directory.parent != root or not directory.name.startswith("job-"):
+        raise ValueError("Invalid work directory")
+    preset = request.get("preset", "fast")
+    installed = profiles[preset]
+    if installed.get("reconstruction_version") != RECONSTRUCTION_VERSION:
+        raise RuntimeError(
+            "Run python3 tools/install_reconstruction.py to update AI reconstruction"
+        )
+
+    size = working_bytes(request, installed["tile"]) if budget else 0
+    for retry in (False, True):
+        with (
+            budget.reserve(size, preset=preset, exclusive=retry)
+            if budget
+            else nullcontext()
+        ) as process:
+            if not retry and request.get("deferred_input"):
+                conn.sendall(b'{"stage_input":true}\n')
+                with conn.makefile("rb") as reader:
+                    staged = reader.readline(16)
+                    if not staged:
+                        return
+                    if staged != b"staged\n":
+                        raise ValueError("Bayer input was not staged")
+            try:
+                if process:
+                    process.run(reconstruct_photo, directory, request, installed, conn)
+                else:
+                    reconstruct_photo(directory, request, installed, conn)
+            except MemoryError:
+                if not budget or retry:
+                    raise
+                # External GPU allocations can race the preflight check.
+                # Retry once after draining peers and releasing idle models.
+                continue
+            reply = {
+                "backend": installed["backend"],
+                "preset": preset,
+                "reconstruction_version": RECONSTRUCTION_VERSION,
+            }
+            conn.sendall(json.dumps(reply).encode() + b"\n")
+            if budget and request.get("deferred_input"):
+                # The editor holds the socket through RGB readback. Client
+                # exit releases the slot too.
+                conn.recv(1)
+        return
+
+
 def main():
     if os.name == "posix":
         os.setsid()
     root = Path(sys.argv[1]).resolve()
     token = secrets.token_hex(32)
-    engine = None
+    last_activity = time.monotonic()
 
     def run(conn, request):
-        nonlocal engine
+        nonlocal last_activity
         with conn:
             try:
-                directory = Path(request["job"]).resolve()
-                if directory.parent != root or not directory.name.startswith("job-"):
-                    raise ValueError("Invalid work directory")
-                preset = request.get("preset", "fast")
-                installed = profiles[preset]
-                if installed.get("reconstruction_version") != RECONSTRUCTION_VERSION:
-                    raise RuntimeError(
-                        "Run python3 tools/install_reconstruction.py to update AI reconstruction"
-                    )
-                if engine is None or engine.preset != preset:
-                    # The serial worker owns one resident model across all editors.
-                    engine = None
-                    from .engine import Engine
-
-                    engine = Engine(
-                        root,
-                        preset=preset,
-                        trt=installed["backend"] == "TensorRT",
-                        trt_tile=installed["tile"],
-                        batch=installed.get("batch", 1),
-                        vulkan=installed["backend"] == "Vulkan",
-                    )
-                    if engine.label != installed["backend"]:
-                        engine = None
-                        raise RuntimeError(
-                            "Compute device changed. Run python3 tools/install_reconstruction.py again"
-                        )
-
-                def progress(done, total):
-                    conn.sendall(json.dumps({"tiles": [done, total]}).encode() + b"\n")
-
-                develop(engine, directory, request, progress)
-                reply = {
-                    "backend": engine.label,
-                    "preset": preset,
-                    "reconstruction_version": RECONSTRUCTION_VERSION,
-                }
+                serve_photo(conn, request, root, profiles, budget)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # The editor closed its request.
             except Exception as exc:  # noqa: BLE001 (report individual request failures to the editor)
                 traceback.print_exc()
                 reply = {"error": f"{type(exc).__name__}: {exc}"}
-            try:
-                conn.sendall(json.dumps(reply).encode() + b"\n")
-            except OSError:
-                pass
+                try:
+                    conn.sendall(json.dumps(reply).encode() + b"\n")
+                except OSError:
+                    pass
+            finally:
+                last_activity = time.monotonic()
 
     profile = (root / "profile.json").read_bytes()
     profiles = json.loads(profile)
     profiles = profiles.get("presets", {"fast": profiles})
-    last_job = None
-    with ThreadPoolExecutor(max_workers=1) as queue, socket.socket() as server:
+    gb10 = sys.platform == "linux" and all(
+        p.get("backend") == "TensorRT" and p.get("device") == "NVIDIA GB10"
+        for p in profiles.values()
+    )
+    # A fifth process lowered measured throughput on 102 MP GB10 reconstructions.
+    limit = 4 if gb10 else 1
+    jobs = set()
+    with ExitStack() as stack:
+        budget = PhotoBudget() if gb10 else None
+        if budget:
+            stack.callback(budget.close)
+        queue = stack.enter_context(ThreadPoolExecutor(max_workers=limit))
+        server = stack.enter_context(socket.socket())
         server.bind(("127.0.0.1", 0))
-        server.listen(8)
-        server.settimeout(300)
+        server.listen()
         print(json.dumps({"port": server.getsockname()[1], "token": token}), flush=True)
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
         while True:
+            jobs = {job for job in jobs if not job.done()}
+            timeout = 300 if jobs else last_activity + 300 - time.monotonic()
+            if timeout <= 0:
+                break
+            server.settimeout(timeout)
             try:
                 conn, _ = server.accept()
             except TimeoutError:
-                if last_job is None or last_job.done():
-                    break
                 continue
             try:
                 conn.settimeout(5)
@@ -197,7 +275,7 @@ def main():
                     conn.sendall(b"ready\n")
                     request = json.loads(reader.readline(65536))
                 conn.settimeout(None)
-                last_job = queue.submit(run, conn, request)
+                jobs.add(queue.submit(run, conn, request))
             except (OSError, ValueError):
                 conn.close()
 

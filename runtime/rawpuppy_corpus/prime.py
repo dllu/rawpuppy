@@ -108,7 +108,11 @@ def main(root, local_weights=None):
             flush=True,
         )
     with tempfile.NamedTemporaryFile(dir=runtime, delete=False) as manifest:
-        manifest.write(json.dumps({"presets": profiles}, sort_keys=True).encode())
+        manifest.write(
+            json.dumps(
+                {"presets": profiles, "deferred_input": True}, sort_keys=True
+            ).encode()
+        )
     os.replace(manifest.name, runtime / "profile.json")
 
 
