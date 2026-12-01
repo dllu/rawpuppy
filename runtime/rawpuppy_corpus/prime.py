@@ -18,6 +18,7 @@ import numpy as np
 import torch
 from huggingface_hub import hf_hub_download
 
+from . import RECONSTRUCTION_VERSION
 from .engine import CHECKPOINTS, Engine
 
 
@@ -25,7 +26,7 @@ def probe_engine(runtime, *, preset, **options):
     def run(batch):
         engine = Engine(runtime, preset=preset, batch=batch, **options)
         # A frame just over one tile in both directions exercises all four lanes.
-        edge = engine.tile + 2 if batch > 1 else 64
+        edge = engine.tile + 2 if batch > 1 else 160
         probe = np.full((edge, edge), 0.18, dtype=np.float32)
         rgb = engine.restore(
             probe, [0, 1, 1, 2], [1.0, 1.0, 1.0], np.eye(3).tolist(), 100
@@ -157,6 +158,7 @@ def prepare_profile(runtime, preset):
         implementation.update(path.name.encode())
         implementation.update(path.read_bytes())
     profile = {
+        "reconstruction_version": RECONSTRUCTION_VERSION,
         "implementation": implementation.hexdigest(),
         "checkpoint": CHECKPOINTS[preset],
         "batch": engine.batch,

@@ -14,7 +14,7 @@ from torch import nn
 from .cfa import malvar, pack
 from .color import render
 from .dino_pyramid import DinoPyramidContext, pinned_inference_backbone
-from .flat_field import correct_flat_shading
+from .flat_field import restore_smooth_regions
 from .precision import amp_context
 from .pretrained_rgb import RgbRestorationTrunk, physical_rgb_features
 from .residual_grain import prepare_grain_filter
@@ -288,8 +288,5 @@ class Engine:
                 blend(pipeline.receive())
         _normalize_tile_blend(accum, weight, rows, cols)
         result = accum[:, :h, :w]
-        if fast:
-            correct_flat_shading(
-                result, raw, colors, shot, read, origin=(0, 0), device=device
-            )
+        restore_smooth_regions(result, raw, colors, shot, read, device=device)
         return result.permute(1, 2, 0).numpy()

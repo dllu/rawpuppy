@@ -10,6 +10,8 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from . import RECONSTRUCTION_VERSION
+
 
 def reflect(indices, length):
     import numpy as np
@@ -124,6 +126,10 @@ def main():
                     raise ValueError("Invalid work directory")
                 preset = request.get("preset", "fast")
                 installed = profiles[preset]
+                if installed.get("reconstruction_version") != RECONSTRUCTION_VERSION:
+                    raise RuntimeError(
+                        "Run python3 tools/install_reconstruction.py to update AI reconstruction"
+                    )
                 if engine is None or engine.preset != preset:
                     # The serial worker owns one resident model across all editors.
                     engine = None
@@ -147,7 +153,11 @@ def main():
                     conn.sendall(json.dumps({"tiles": [done, total]}).encode() + b"\n")
 
                 develop(engine, directory, request, progress)
-                reply = {"backend": engine.label, "preset": preset}
+                reply = {
+                    "backend": engine.label,
+                    "preset": preset,
+                    "reconstruction_version": RECONSTRUCTION_VERSION,
+                }
             except Exception as exc:  # noqa: BLE001 (report individual request failures to the editor)
                 traceback.print_exc()
                 reply = {"error": f"{type(exc).__name__}: {exc}"}

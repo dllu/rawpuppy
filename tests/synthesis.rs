@@ -124,6 +124,21 @@ fn saved_sampling_parameters_preserve_legacy_recipes_and_record_actual_settings(
 }
 
 #[test]
+fn historical_bayer_layer_revisions_remain_readable() {
+    let edits: Edits =
+        serde_json::from_str(include_str!("data/legacy-synthesis-recipe.json")).unwrap();
+    let mut fill = edits.display.synthesis[0].clone();
+    for revision in [0, 1, rawpuppy::input::BAYER_RECONSTRUCTION_VERSION] {
+        fill.source_color_revision = (revision << 16) | 3;
+        fill.validate().unwrap();
+    }
+    for revision in [4, (rawpuppy::input::BAYER_RECONSTRUCTION_VERSION + 1) << 16] {
+        fill.source_color_revision = revision;
+        assert!(fill.validate().is_err());
+    }
+}
+
+#[test]
 fn stale_or_corrupt_synthesis_is_rejected_without_changing_output() {
     let dir = tempfile::tempdir().unwrap();
     let original = dir.path().join("photo.raw");

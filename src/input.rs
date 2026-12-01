@@ -94,8 +94,10 @@ fn focal_length_35mm(source: &rawler::rawsource::RawSource) -> Result<Option<f32
     }
 }
 
-// Generated layers include the source pixel interpretation in their identity.
-pub const NATIVE_CORPUS_REVISION: u32 = 1 << 16;
+// The upper 16 bits identify the Bayer reconstruction used by generated layers.
+// Version 1 predates sensor-anchored smooth-region correction.
+pub const BAYER_RECONSTRUCTION_VERSION: u32 = 2;
+pub const NATIVE_CORPUS_REVISION: u32 = BAYER_RECONSTRUCTION_VERSION << 16;
 fn bayer_revision(photometric: &RawPhotometricInterpretation) -> u32 {
     if matches!(photometric, RawPhotometricInterpretation::Cfa(_)) {
         NATIVE_CORPUS_REVISION

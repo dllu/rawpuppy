@@ -26,6 +26,34 @@ fn malformed_and_non_bayer_sensors_are_rejected_before_inference() {
 
 #[test]
 #[ignore = "requires the installed Fast and Quality reconstruction models"]
+fn both_presets_anchor_smooth_camera_rgb_to_the_active_bayer_samples() {
+    let levels = [1. / 256., 1. / 128., 1. / 64.];
+    let mut source = sensor("GRBG", 385, 389, levels);
+    source.origin = [1, 3];
+    source.active = [381, 383];
+    source.metadata.iso = Some(2500);
+    let source = Arc::new(source);
+    let mut renderer = Renderer::new(Backend::Auto);
+    let mut edits = Edits::default();
+    for preset in [ReconstructionPreset::Fast, ReconstructionPreset::Quality] {
+        edits.raw.reconstruction_preset = preset;
+        let result = renderer.prepare_source(source.clone(), &edits).unwrap();
+        for y in 150..230 {
+            for x in 150..230 {
+                let offset = 3 * (385 * y + x);
+                for (actual, measured) in result.data[offset..offset + 3].iter().zip(levels) {
+                    assert!(
+                        (actual - measured).abs() < 2e-7,
+                        "{preset:?} at ({x}, {y}): {actual} vs {measured}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the installed Fast and Quality reconstruction models"]
 fn switching_presets_reconstructs_the_same_source_with_the_selected_weights() {
     let (w, h) = (53, 51);
     let mut source = sensor("RGGB", w, h, [0.; 3]);

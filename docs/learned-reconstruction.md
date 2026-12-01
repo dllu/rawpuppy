@@ -7,13 +7,15 @@ Under **Sensor**, choose how Rawpuppy reconstructs a Bayer RAW into scene-linear
 | **Fast** (default) | Everyday editing and quick full-resolution exports. Uses the same nine-block model as earlier Rawpuppy releases. Existing sidecars open in Fast. |
 | **Quality** | Large prints and photographs with fine repeating detail such as brickwork, wire mesh or foliage. Its 28-block model uses full-resolution context on every tile and takes longer. |
 
+Both presets automatically reduce splotches in smooth skies. After blending the model’s tiles, Rawpuppy checks the result against the original sensor samples. Where those samples support a smooth gradient, it uses that gradient to correct the reconstruction. Agreement between the two sets of green samples protects faint contours, and isolated bright points retain their peaks. [Night-sky measurements](2026-11-30-smooth-sky-reconstruction.md)
+
 For a one-off print, override the saved preset on the command line. Omit the flag to use the photo’s saved choice. A CLI override leaves the XMP untouched. For photos with AI removal or corner fills, select the preset before generating those layers. Switching presets changes their source pixels and requires regenerating the fills before export.
 
 ```sh
 rawpuppy export photograph.raf print.tif --reconstruction quality
 ```
 
-Both presets support RGGB, BGGR, GRBG and GBRG. RGB and monochrome inputs enter the color pipeline directly. X-Trans and other mosaics produce a diagnostic when opened. [Upstream preset guide and comparisons](https://github.com/dllu/demosaic/blob/1ac83215dc33d000262b7e9347757d62037a4d52/docs/current-model.md)
+Both presets support RGGB, BGGR, GRBG and GBRG. RGB and monochrome inputs enter the color pipeline directly. X-Trans and other mosaics produce a diagnostic when opened. [Upstream preset guide and comparisons](https://github.com/dllu/demosaic/blob/a19fd2d1958383702694c4129b515e2197798cf2/docs/current-model.md)
 
 ## Install once per user and machine
 
@@ -25,7 +27,9 @@ cargo build --release
 target/release/rawpuppy edit photograph.raf
 ```
 
-Run setup again when upgrading a Fast-only installation. Setup provisions a private Python 3.12 environment, verifies both restoration checkpoints and their shared backbone, and runs inference with each preset. Fast ships with Rawpuppy. Setup downloads Quality (126 MiB) from the upstream release. To supply a previously downloaded copy, pass `--quality-weights /path/to/quality.safetensors`. First-time GPU plan compilation can take several minutes. Editing and switching presets work offline after setup. Rerun setup after changing the GPU or driver. [Release weights](https://github.com/dllu/demosaic/releases/tag/models-1) · [License notices](../runtime/licenses)
+Run setup again when upgrading from an earlier reconstruction runtime. The sky correction reuses the installed weights and compatible GPU plans. Reopen a Bayer RAW to rebuild its cached pixels with the saved edits. Regenerate any removal or corner fills made from the earlier reconstruction before exporting.
+
+Setup provisions a private Python 3.12 environment, verifies both restoration checkpoints and their shared backbone, and runs inference with each preset. Fast ships with Rawpuppy. Setup downloads Quality (126 MiB) from the upstream release. To supply a previously downloaded copy, pass `--quality-weights /path/to/quality.safetensors`. First-time GPU plan compilation can take several minutes. Editing and switching presets work offline after setup. Rerun setup after changing the GPU or driver. [Release weights](https://github.com/dllu/demosaic/releases/tag/models-1) · [License notices](../runtime/licenses)
 
 | Device | Inference |
 | --- | --- |

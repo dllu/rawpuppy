@@ -1,6 +1,6 @@
 //! AI joint demosaicing and denoising reconstructs normalized photosites once, before color and geometry.
 use crate::edits::ReconstructionPreset;
-use crate::input::{SensorImage, pixel_count};
+use crate::input::{BAYER_RECONSTRUCTION_VERSION, SensorImage, pixel_count};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -12,7 +12,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-// Keep the original cache location and wire format compatible with Fast-only installations.
+// Keep the original cache location to reuse the compiled device plans on upgrades.
 // Each preset's installed profile separately fingerprints its weights and inference code.
 const RELEASE: &str = "native-corpus-100k-v1";
 const DIGEST_LEN: usize = 32;
@@ -157,12 +157,12 @@ fn infer(
         let backend = reply["backend"]
             .as_str()
             .context("Invalid AI reconstruction response")?;
-        let actual = reply
-            .get("preset")
-            .and_then(|p| p.as_str())
-            .unwrap_or("fast");
         ensure!(
-            actual == parameters.preset.key(),
+            reply["reconstruction_version"].as_u64() == Some(BAYER_RECONSTRUCTION_VERSION.into()),
+            "AI reconstruction worker is out of date. Run python3 tools/install_reconstruction.py"
+        );
+        ensure!(
+            reply["preset"].as_str() == Some(parameters.preset.key()),
             "Inference service returned the wrong reconstruction preset"
         );
         eprintln!(
@@ -292,21 +292,13 @@ pub(crate) fn reconstruct_with_progress(
     let profile = fs::read(root.join("profile.json")).context(
         "AI reconstruction has not been prepared. Run python3 tools/install_reconstruction.py once",
     )?;
-    // The single-preset runtime can still serve existing Fast installations.
     let manifest: serde_json::Value = serde_json::from_slice(&profile)?;
-    let profile = if let Some(profiles) = manifest.get("presets") {
-        serde_json::to_vec(
-            profiles
-                .get(preset.key())
-                .context("Missing reconstruction preset in the installation profile")?,
-        )?
-    } else {
-        ensure!(
-            preset.is_fast(),
-            "Run python3 tools/install_reconstruction.py to install Quality reconstruction"
-        );
-        profile
-    };
+    let profile = &manifest["presets"][preset.key()];
+    ensure!(
+        profile["reconstruction_version"].as_u64() == Some(BAYER_RECONSTRUCTION_VERSION.into()),
+        "Run python3 tools/install_reconstruction.py to update AI reconstruction"
+    );
+    let profile = serde_json::to_vec(profile)?;
     let mut hash = blake3::Hasher::new();
     hash.update(RELEASE.as_bytes())
         .update(&profile)

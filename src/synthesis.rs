@@ -174,7 +174,8 @@ impl GeneratedFill {
             "Invalid synthesis edge blend"
         );
         ensure!(
-            self.source_color_revision & !crate::input::NATIVE_CORPUS_REVISION <= 3,
+            self.source_color_revision >> 16 <= crate::input::BAYER_RECONSTRUCTION_VERSION
+                && self.source_color_revision & 0xffff <= 3,
             "Unsupported source color decoding revision"
         );
         ensure!(

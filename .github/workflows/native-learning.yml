@@ -72,6 +72,10 @@ jobs:
         run: brew install little-cms2
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --features moebius,sam3 --all-targets -j 2 -- -D warnings
+      - name: Verify sensor-anchored sky correction
+        env:
+          PYTHONPATH: runtime
+        run: python -m unittest discover -s runtime/tests
       - name: Verify AI reconstruction
         if: github.event_name == 'workflow_dispatch' && inputs.verify_corpus
         shell: bash
