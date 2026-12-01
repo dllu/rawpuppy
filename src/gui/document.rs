@@ -70,20 +70,10 @@ impl Editor {
         self.preview_flight = None;
         self.refine_due = None;
         self.reconstruction_progress = None;
-        let filename = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let title = if filename.is_empty() {
-            "Opening photograph…".into()
-        } else {
-            format!("Opening {filename}")
-        };
         self.start_busy(
             Busy::Load(self.load_generation),
             ErrorScope::Load(self.load_generation),
-            title,
+            path.file_name().unwrap_or_default().to_string_lossy(),
             "Decoding photograph…",
             false,
         );

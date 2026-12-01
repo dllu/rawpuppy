@@ -186,6 +186,7 @@ fn centered_progress_card(
     ui: &mut egui::Ui,
     area: Rect,
     title: &str,
+    filename: Option<&str>,
     stage: &str,
     seconds: f32,
     fraction: Option<f32>,
@@ -212,6 +213,16 @@ fn centered_progress_card(
                     ui.spinner();
                     ui.add(egui::Label::new(egui::RichText::new(title).strong()).wrap());
                 });
+                if let Some(filename) = filename {
+                    let mut job = egui::text::LayoutJob::simple(
+                        filename.to_owned(),
+                        egui::TextStyle::Monospace.resolve(ui.style()),
+                        Color32::from_rgb(205, 210, 218),
+                        ui.available_width(),
+                    );
+                    job.wrap.break_anywhere = true;
+                    ui.add(egui::Label::new(job).wrap());
+                }
                 progress_detail(ui, stage, seconds, None);
                 let (bar, _) = ui
                     .allocate_exact_size(Vec2::new(ui.available_width(), 5.), egui::Sense::hover());
@@ -278,7 +289,8 @@ impl Editor {
         centered_progress_card(
             ui,
             area,
-            &task.title,
+            "Opening photograph",
+            (!task.title.is_empty()).then_some(task.title.as_str()),
             &task.stage,
             task.elapsed_secs(),
             task.fraction,
@@ -399,6 +411,7 @@ impl Editor {
                     ui,
                     area,
                     "Rendering preview",
+                    None,
                     "Preparing compute pipeline…",
                     flight.started.elapsed().as_secs_f32(),
                     None,

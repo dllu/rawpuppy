@@ -25,3 +25,11 @@ Checked geometry order, the expanded AI controls, and switching between fit and
 100% through the Navigator. The default Rust test suite, formatting checks and
 all-feature Clippy checks passed. Widget tests cover the timer geometry, manual
 section state across tool and window changes, and undoable guide deletion.
+
+## Filename wrapping
+
+The opening card now puts the filename on its own line below the heading.
+Monospace text fills the available width and can break at any character.
+The timestamped RAF name with a hash suffix from the report fits on two lines
+at the default font size. A native window check and a widget test verified
+that layout with the elapsed timer visible.
