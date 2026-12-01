@@ -60,6 +60,7 @@ impl Editor {
     }
 
     pub(super) fn open(&mut self, path: PathBuf) {
+        self.clipboard.picker = None;
         self.set_tool(Tool::View);
         self.set_compare(false);
         self.load_generation = self.load_generation.wrapping_add(1);

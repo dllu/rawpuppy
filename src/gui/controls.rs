@@ -11,8 +11,11 @@ pub(super) struct Sidebar {
     resizing: bool,
 }
 
-#[derive(Clone, Copy)]
-enum Section {
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Section {
     Sensor,
     Framing,
     Light,
@@ -21,12 +24,14 @@ enum Section {
     Retouch,
     Curve,
     Split,
+    #[serde(skip)]
     Ai,
     Detail,
+    #[serde(skip)]
     Output,
 }
 impl Section {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Framing => "Crop & geometry",
             Self::Light => "Light",
@@ -190,6 +195,9 @@ impl Editor {
                 let ctx_for_dialogs = ui.ctx().clone();
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 6.;
+                    if self.image.is_some() {
+                        self.edit_clipboard_buttons(ui);
+                    }
                     ui.add_enabled_ui(
                         self.image.is_some() && !self.compare && self.busy.is_none(),
                         |ui| {

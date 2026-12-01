@@ -29,6 +29,7 @@ mod agx;
 mod autosave;
 mod calibration;
 mod canvas;
+mod clipboard;
 mod controls;
 mod curve;
 mod display_state;
@@ -105,6 +106,7 @@ pub fn run(
 struct Editor {
     preferences: preferences::Preferences,
     sidebar: controls::Sidebar,
+    clipboard: clipboard::EditClipboard,
     #[cfg(debug_assertions)]
     probe: Option<probe::Probe>,
     #[cfg(any(debug_assertions, test))]
@@ -291,6 +293,7 @@ impl Editor {
         let mut app = Self {
             preferences,
             sidebar: controls::Sidebar::default(),
+            clipboard: Default::default(),
             #[cfg(debug_assertions)]
             probe: probe::Probe::from_env(),
             #[cfg(any(debug_assertions, test))]
@@ -399,6 +402,7 @@ impl eframe::App for Editor {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
+        self.poll_edit_clipboard(&ctx);
         if self.autosave.closing {
             return;
         }
@@ -435,7 +439,7 @@ impl eframe::App for Editor {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E)) {
             self.export(&ctx);
         }
-        if !ctx.text_edit_focused() {
+        if !ctx.text_edit_focused() && self.clipboard.picker.is_none() {
             if ctx.input_mut(|i| {
                 i.consume_key(
                     egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
@@ -459,6 +463,7 @@ impl eframe::App for Editor {
         self.controls(ui);
         self.canvas(ui);
         self.preferences_window(&ctx);
+        self.edit_clipboard_picker(&ctx);
         self.autosave_tick(&ctx);
         if let Some(message) = self.error.clone() {
             egui::Window::new("Could not complete operation")

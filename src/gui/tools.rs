@@ -121,6 +121,7 @@ impl Editor {
         if self.image.is_none()
             || ctx.text_edit_focused()
             || egui::Popup::is_any_open(ctx)
+            || self.clipboard.picker.is_some()
             || self.preferences.open
             || self.error.is_some()
             || self.pending.is_some()
