@@ -35,6 +35,8 @@ local_contrast = 0.0
 
 [defaults.sensor]
 hot_pixels = false
+# Omit reconstruction_preset to use Fast.
+# reconstruction_preset = "quality"
 # Omit denoise_iso to follow the camera ISO.
 # denoise_iso = 1600
 # Omit recover_highlights for automatic selection: enabled for integer RAWs.
@@ -43,7 +45,7 @@ hot_pixels = false
 
 **Save as default** in Light, Tone mapping, Detail and Sensor saves the
 corresponding values for future photos. Light saves exposure and vignetting;
-Tone mapping saves saturation. Detail saves both amounts. Sensor saves hot-pixel
+Tone mapping saves saturation. Detail saves both amounts. Sensor saves the reconstruction preset, hot-pixel
 correction, the denoising ISO override and the highlight recovery setting.
 Illuminant, channel calibration, geometry, graduated filters, retouch and generated
 fills remain photo-specific.

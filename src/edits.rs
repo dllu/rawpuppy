@@ -82,9 +82,32 @@ impl LensEdits {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum ReconstructionPreset {
+    #[default]
+    Fast,
+    Quality,
+}
+
+impl ReconstructionPreset {
+    pub(crate) fn is_fast(&self) -> bool {
+        *self == Self::Fast
+    }
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Quality => "quality",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct RawEdits {
+    #[serde(skip_serializing_if = "ReconstructionPreset::is_fast")]
+    pub reconstruction_preset: ReconstructionPreset,
     pub hot_pixels: bool,
     /// Physical noise prior. None follows camera ISO.
     #[serde(skip_serializing_if = "Option::is_none")]

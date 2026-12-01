@@ -1,45 +1,54 @@
-# Bayer reconstruction
+# AI joint demosaicing and denoising
 
-Rawpuppy uses the Native Corpus 100k model for every Bayer preview, export, analysis and synthesized layer. It predicts scene-linear camera RGB from normalized photosites. Camera calibration, exposure, geometry, highlight recovery and display rendering follow reconstruction. Existing RGB and monochrome inputs enter the pipeline directly. The model supports RGGB, BGGR, GRBG and GBRG. X-Trans and other mosaics produce a diagnostic when opened.
+Under **Sensor**, choose how Rawpuppy reconstructs a Bayer RAW into scene-linear camera RGB. The same selection applies to previews, analysis, generated layers and exports. Rawpuppy saves it in the photo’s XMP sidecar.
+
+| Preset | When to use it |
+| --- | --- |
+| **Fast** (default) | Everyday editing and quick full-resolution exports. Uses the same nine-block model as earlier Rawpuppy releases. Existing sidecars open in Fast. |
+| **Quality** | Large prints and photographs with fine repeating detail such as brickwork, wire mesh or foliage. Its 28-block model uses full-resolution context on every tile and takes longer. |
+
+For a one-off print, override the saved preset on the command line. Omit the flag to use the photo’s saved choice. A CLI override leaves the XMP untouched. For photos with AI removal or corner fills, select the preset before generating those layers. Switching presets changes their source pixels and requires regenerating the fills before export.
+
+```sh
+rawpuppy export photograph.raf print.tif --reconstruction quality
+```
+
+Both presets support RGGB, BGGR, GRBG and GBRG. RGB and monochrome inputs enter the color pipeline directly. X-Trans and other mosaics produce a diagnostic when opened. [Upstream preset guide and comparisons](https://github.com/dllu/demosaic/blob/1ac83215dc33d000262b7e9347757d62037a4d52/docs/current-model.md)
 
 ## Install once per user and machine
 
-Install uv and request access to the pinned DINOv3 ConvNeXt Small backbone. Authenticate with Hugging Face using an authorized account or supply its read token via the `HF_TOKEN` environment variable during setup. [uv installation](https://docs.astral.sh/uv/getting-started/installation/) · [DINOv3 backbone and access](https://huggingface.co/facebook/dinov3-convnext-small-pretrain-lvd1689m)
-
-From the Rawpuppy checkout, run the following commands.
+Install uv and request access to the pinned DINOv3 ConvNeXt Small backbone. Authenticate with Hugging Face using an authorized account or supply a read token through `HF_TOKEN` during setup. [uv installation](https://docs.astral.sh/uv/getting-started/installation/) · [DINOv3 backbone and access](https://huggingface.co/facebook/dinov3-convnext-small-pretrain-lvd1689m)
 
 ```sh
-python3 tools/install_corpus.py
+python3 tools/install_reconstruction.py
 cargo build --release
 target/release/rawpuppy edit photograph.raf
 ```
 
-The installer provisions an isolated Python 3.12 environment, verifies both sets of weights, selects a device and runs a real inference probe. On NVIDIA it builds and saves TensorRT plans. First-time compilation can take several minutes. Rerun setup after updating Rawpuppy or changing the GPU or driver. Ordinary editing runs offline. The restoration checkpoint ships with Rawpuppy. The backbone is fetched from Meta's pinned release and used under the DINOv3 license. [License notices](../runtime/licenses)
+Run setup again when upgrading a Fast-only installation. Setup provisions a private Python 3.12 environment, verifies both restoration checkpoints and their shared backbone, and runs inference with each preset. Fast ships with Rawpuppy. Setup downloads Quality (126 MiB) from the upstream release. To supply a previously downloaded copy, pass `--quality-weights /path/to/quality.safetensors`. First-time GPU plan compilation can take several minutes. Editing and switching presets work offline after setup. Rerun setup after changing the GPU or driver. [Release weights](https://github.com/dllu/demosaic/releases/tag/models-1) · [License notices](../runtime/licenses)
 
 | Device | Inference |
 | --- | --- |
-| NVIDIA CUDA | TensorRT 11 FP16 trunk and full/half DINO plans, with Triton physical kernels where available. Setup checks a smaller tile if the larger profile fails and can select native PyTorch CUDA. |
-| Apple Silicon | PyTorch MPS on Metal, with FP16 neural operations and adaptive DINO previews for large frames. |
-| AMD with ROCm or Intel with XPU | PyTorch's native device backend when available in the installed wheel. The installer accepts uv's `--torch-backend` argument. |
-| Other hardware Vulkan GPU | ncnn runs the restoration and DINO graph on Vulkan. Conversion with pnnx happens during setup. Physical input and output operations run on the host. |
-| CPU | PyTorch FP32 using the same checkpoint. |
+| NVIDIA CUDA | Setup compiles reusable TensorRT plans for both presets. Fast uses adaptive context and large tiles when memory permits. Quality uses 512-pixel tiles with 64-pixel overlap and probes batches of four on larger devices. Setup can use smaller batches or native CUDA when needed. |
+| Apple Silicon | PyTorch MPS on Metal with FP16 neural operations. Fast uses adaptive context on large frames. |
+| AMD with ROCm or Intel with XPU | The installed PyTorch wheel’s native accelerator. The installer accepts uv’s `--torch-backend` argument. |
+| Other Vulkan GPUs | ncnn runs the restoration and context networks on Vulkan. Setup converts the graphs with pnnx. Physical input and output operations run on the host. |
+| CPU | PyTorch FP32 inference with the selected release weights. |
 
-The Rust `--backend` option selects the downstream photo compositor. The model installer independently selects the inference accelerator. The setup command prints its selection, and a reconstruction cache miss reports the backend in the CLI.
+The installer prints the backend for each preset. A cache miss also reports the preset and backend in the CLI. The Rust `--backend` option controls the downstream photo compositor.
 
 ## Denoising ISO
 
-Automatic conditioning uses the camera's recorded ISO, with ISO 100 for missing metadata. In the editor, enable **Override denoising ISO** under **Sensor** and enter a positive ISO. Higher values tell the model to expect more sensor noise. This control leaves exposure and exported capture metadata intact. The editor saves the override in the photo's XMP sidecar. A CLI override applies to that export.
+Both presets use the camera ISO by default, with ISO 100 for missing metadata. In **Sensor**, enable **Override denoising ISO** and enter a positive ISO. Higher values tell the model to expect more sensor noise. Exposure and capture metadata stay intact. The editor saves the override in XMP. The CLI accepts it for one export.
 
 ```sh
-rawpuppy export photograph.raf result.tif --denoise-iso 1600
+rawpuppy export photograph.raf print.tif --reconstruction quality --denoise-iso 1600
 ```
 
 ## Shared engine and disk cache
 
-Editors and headless exports use a single on-demand worker per user and model release. The worker keeps model weights, plans and device buffers resident between requests, serializes GPU inference and exits after five minutes of idle polling. A private loopback connection carries requests and tile progress. Bulk data uses private local files. Concurrent requests for the same uncached result share the first completed reconstruction.
+Editors and CLI exports share one on-demand worker per user and release. It serializes inference, keeps the last-used model resident and exits after five minutes idle. An uncached request for the other preset switches the resident model. A cache hit loads camera RGB directly in Rust, even when the worker has exited. Concurrent requests for the same uncached result share the first reconstruction.
 
-The cache lives under `rawpuppy/corpus` in the platform cache directory. An absolute `XDG_CACHE_HOME` overrides the default. Defaults are `~/.cache` on Linux, `~/Library/Caches` on macOS and `%LOCALAPPDATA%` on Windows. The versioned subdirectory contains the device profile, reusable plans, `worker.log` and completed `*.rgb` entries.
+The cache lives under `rawpuppy/corpus` in the platform cache directory. An absolute `XDG_CACHE_HOME` overrides the default. Defaults are `~/.cache` on Linux, `~/Library/Caches` on macOS and `%LOCALAPPDATA%` on Windows. The versioned subdirectory holds the device profiles, reusable plans, `worker.log` and completed `*.rgb` results.
 
-The cache key covers photosite values, sensor and active dimensions, CFA phase, camera gains and matrix, effective ISO, hot-pixel correction, clipping format and installed inference profile. Post-reconstruction edits reuse the same pixels. Reopening a cached photo reads and verifies the RGB data directly in Rust. Reconstruction preserves signed and above-white predictions and records clipping from the observed CFA cells after hot-pixel correction. Completed results publish atomically and carry a BLAKE3 checksum. The worker's client trims least-recently-used RGB entries to a 12 GiB budget. Removing just the `*.rgb` files reclaims that space and keeps the runtime and compiled plans.
-
-Older RAW sidecars open with Native Corpus. Existing generated fills that depend on a previous reconstruction need regeneration. [Hardware measurements and reference comparisons](2026-11-30-native-corpus.md)
+Fast and Quality retain separate results. Their keys include the model and installed runtime, photosite values, sensor and active dimensions, CFA phase, camera gains and matrix, effective ISO, hot-pixel correction and clipping format. Upgrading the runtime can trigger a one-time reconstruction for each photo. Exposure, cropping and other later edits reuse the reconstruction. New results are written atomically with a BLAKE3 checksum. Rawpuppy evicts least-recently-used results above a shared 12 GiB budget. Removing the `*.rgb` files reclaims space and preserves the weights and compiled plans. [Fast measurements](2026-11-30-bayer-reconstruction.md) · [Quality measurements](2026-11-30-reconstruction-presets.md)

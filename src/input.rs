@@ -251,7 +251,7 @@ impl SensorImage {
             RawPhotometricInterpretation::Cfa(config) => {
                 ensure!(
                     config.cfa.is_rgb() && config.cfa.width == 2 && config.cfa.height == 2,
-                    "Native Corpus requires a 2×2 RGB Bayer sensor (found {})",
+                    "AI reconstruction requires a 2×2 RGB Bayer sensor (found {})",
                     config.cfa.name
                 );
                 Some(config.cfa.clone())

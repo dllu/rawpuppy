@@ -1,4 +1,5 @@
-//! Native Corpus reconstructs normalized photosites once, before color and geometry.
+//! AI joint demosaicing and denoising reconstructs normalized photosites once, before color and geometry.
+use crate::edits::ReconstructionPreset;
 use crate::input::{SensorImage, pixel_count};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -11,13 +12,16 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-// Increment with any change to inference, packing, or the on-disk representation.
+// Keep the original cache location and wire format compatible with Fast-only installations.
+// Each preset's installed profile separately fingerprints its weights and inference code.
 const RELEASE: &str = "native-corpus-100k-v1";
 const DIGEST_LEN: usize = 32;
 const IMAGE_BUDGET: u64 = 12 * 1024 * 1024 * 1024;
 
 #[derive(Serialize)]
 struct Parameters {
+    #[serde(skip_serializing_if = "ReconstructionPreset::is_fast")]
+    preset: ReconstructionPreset,
     sensor: [usize; 2],
     origin: [usize; 2],
     active: [usize; 2],
@@ -89,7 +93,7 @@ fn worker(root: &Path) -> Result<BufReader<TcpStream>> {
     }
     let mut child = command.spawn().with_context(|| {
         format!(
-            "Starting Native Corpus at {}. Run python3 tools/install_corpus.py once",
+            "Starting AI reconstruction at {}. Run python3 tools/install_reconstruction.py once",
             python.display()
         )
     })?;
@@ -102,7 +106,7 @@ fn worker(root: &Path) -> Result<BufReader<TcpStream>> {
     });
     let endpoint: Endpoint = serde_json::from_str(&line).with_context(|| {
         format!(
-            "Native Corpus could not start. See {}",
+            "AI reconstruction could not start. See {}",
             root.join("worker.log").display()
         )
     })?;
@@ -139,7 +143,7 @@ fn infer(
         (&mut reader).take(65536).read_line(&mut line)?;
         let reply: serde_json::Value = serde_json::from_str(&line).with_context(|| {
             format!(
-                "Native Corpus stopped. See {}",
+                "AI reconstruction stopped. See {}",
                 root.join("worker.log").display()
             )
         })?;
@@ -148,12 +152,23 @@ fn infer(
             continue;
         }
         if let Some(error) = reply.get("error") {
-            bail!("Native Corpus inference: {error}")
+            bail!("AI reconstruction inference: {error}")
         }
         let backend = reply["backend"]
             .as_str()
-            .context("Invalid Native Corpus response")?;
-        eprintln!("Native Corpus · {backend}");
+            .context("Invalid AI reconstruction response")?;
+        let actual = reply
+            .get("preset")
+            .and_then(|p| p.as_str())
+            .unwrap_or("fast");
+        ensure!(
+            actual == parameters.preset.key(),
+            "Inference service returned the wrong reconstruction preset"
+        );
+        eprintln!(
+            "AI joint demosaicing and denoising · {:?} · {backend}",
+            parameters.preset
+        );
         return Ok(());
     }
 }
@@ -221,18 +236,19 @@ fn prune(root: &Path, keep: &Path) -> Result<()> {
 }
 
 pub fn reconstruct(source: &SensorImage, hot: bool, iso: u32) -> Result<SensorImage> {
-    reconstruct_with_progress(source, hot, iso, |_| {})
+    reconstruct_with_progress(source, hot, iso, ReconstructionPreset::Fast, |_| {})
 }
 pub(crate) fn reconstruct_with_progress(
     source: &SensorImage,
     hot: bool,
     iso: u32,
+    preset: ReconstructionPreset,
     mut progress: impl FnMut([usize; 2]),
 ) -> Result<SensorImage> {
     let cfa = source.cfa.as_ref().context("Missing Bayer pattern")?;
     ensure!(
         source.cpp == 1 && cfa.width == 2 && cfa.height == 2,
-        "Native Corpus requires 2×2 Bayer RAW"
+        "AI reconstruction requires 2×2 Bayer RAW"
     );
     let sensor = [source.metadata.sensor_width, source.metadata.sensor_height];
     let count = pixel_count(sensor[0], sensor[1], 1)?;
@@ -254,6 +270,7 @@ pub(crate) fn reconstruct_with_progress(
         "Invalid sensor dimensions or conditioning ISO"
     );
     let params = Parameters {
+        preset,
         sensor,
         origin: source.origin,
         active: source.active,
@@ -272,8 +289,24 @@ pub(crate) fn reconstruct_with_progress(
         "Unsupported Bayer pattern"
     );
     let root = crate::models::cache_dir()?.join("corpus").join(RELEASE);
-    let profile = fs::read(root.join("profile.json"))
-        .context("Native Corpus has not been prepared. Run python3 tools/install_corpus.py once")?;
+    let profile = fs::read(root.join("profile.json")).context(
+        "AI reconstruction has not been prepared. Run python3 tools/install_reconstruction.py once",
+    )?;
+    // The single-preset runtime can still serve existing Fast installations.
+    let manifest: serde_json::Value = serde_json::from_slice(&profile)?;
+    let profile = if let Some(profiles) = manifest.get("presets") {
+        serde_json::to_vec(
+            profiles
+                .get(preset.key())
+                .context("Missing reconstruction preset in the installation profile")?,
+        )?
+    } else {
+        ensure!(
+            preset.is_fast(),
+            "Run python3 tools/install_reconstruction.py to install Quality reconstruction"
+        );
+        profile
+    };
     let mut hash = blake3::Hasher::new();
     hash.update(RELEASE.as_bytes())
         .update(&profile)
@@ -302,7 +335,7 @@ pub(crate) fn reconstruct_with_progress(
             let mut file = File::options().read(true).append(true).open(&result)?;
             ensure!(
                 file.metadata()?.len() == (size as u64) * 4,
-                "Incomplete Native Corpus output"
+                "Incomplete AI reconstruction output"
             );
             let (data, digest) = read_pixels(&mut file, size)?;
             file.write_all(digest.as_bytes())?;

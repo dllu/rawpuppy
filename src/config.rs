@@ -1,6 +1,6 @@
 //! Editor preferences and portable, photo-independent module defaults.
 use crate::{
-    edits::{DetailEdits, Edits},
+    edits::{DetailEdits, Edits, ReconstructionPreset},
     input::SensorImage,
 };
 use anyhow::{Context, Result, ensure};
@@ -92,6 +92,8 @@ impl Default for DetailDefaults {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SensorDefaults {
+    #[serde(skip_serializing_if = "ReconstructionPreset::is_fast")]
+    pub reconstruction_preset: ReconstructionPreset,
     pub hot_pixels: bool,
     pub denoise_iso: Option<u32>,
     #[serde(default, rename = "denoise", skip_serializing)]
@@ -123,6 +125,9 @@ impl ModuleDefaults {
     pub fn for_image(&self, image: &SensorImage) -> Edits {
         let mut edits = Edits::for_image(image);
         self.apply(&mut edits);
+        if image.cfa.is_some() {
+            edits.raw.reconstruction_preset = self.sensor.reconstruction_preset;
+        }
         edits
     }
 
@@ -159,6 +164,7 @@ impl ModuleDefaults {
             }
             Module::Sensor => {
                 self.sensor = SensorDefaults {
+                    reconstruction_preset: edits.raw.reconstruction_preset,
                     hot_pixels: edits.raw.hot_pixels,
                     denoise_iso: edits.raw.denoise_iso,
                     legacy_denoise: 0.,

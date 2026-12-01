@@ -2,7 +2,7 @@
 use super::sliders::exposure_slider;
 pub(super) use super::sliders::{TrackScale, angle_slider, parameter_slider, slider};
 use super::*;
-use crate::config::Module;
+use crate::{config::Module, edits::ReconstructionPreset};
 
 #[derive(Default)]
 pub(super) struct Sidebar {
@@ -107,7 +107,11 @@ fn section_active(section: Section, edits: &Edits) -> bool {
             edits.geometry != Default::default() || edits.lens.mode != LensMode::Off
         }
         Section::Detail => !edits.detail.is_default(),
-        Section::Sensor => edits.raw.hot_pixels || edits.raw.denoise_iso.is_some(),
+        Section::Sensor => {
+            edits.raw.hot_pixels
+                || edits.raw.denoise_iso.is_some()
+                || !edits.raw.reconstruction_preset.is_fast()
+        }
         Section::Split => edits.display.split_strength > 0.,
         Section::Retouch => !edits.display.retouch.is_empty(),
         Section::Ai => !edits.display.synthesis.is_empty(),
@@ -195,6 +199,13 @@ impl Editor {
                                         .as_ref()
                                         .is_some_and(|image| image.cfa.is_some()),
                                     |ui| {
+                                        ui.label("AI joint demosaicing and denoising");
+                                        ui.horizontal(|ui| {
+                                            let preset = &mut self.edits.raw.reconstruction_preset;
+                                            ui.selectable_value(preset, ReconstructionPreset::Fast, "Fast");
+                                            ui.selectable_value(preset, ReconstructionPreset::Quality, "Quality")
+                                                .on_hover_text("Slower reconstruction for fine detail and large prints.");
+                                        });
                                         let camera_iso = source_image
                                             .as_ref()
                                             .and_then(|image| image.metadata.iso);

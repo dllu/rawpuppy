@@ -1,6 +1,6 @@
 use rawpuppy::{
     config::{Config, Module, ModuleDefaults},
-    edits::Edits,
+    edits::{Edits, ReconstructionPreset},
     input::SensorImage,
     sidecar,
 };
@@ -29,6 +29,7 @@ fn preferences_are_created_roundtrip_and_merge_partial_tables() {
     config.ui.sidebar_width = 480.;
     config.defaults.light.exposure = -0.25;
     config.defaults.sensor.recover_highlights = Some(false);
+    config.defaults.sensor.reconstruction_preset = ReconstructionPreset::Quality;
     config.save_to(&path).unwrap();
     assert_eq!(Config::load_from(&path).unwrap(), config);
 
@@ -66,6 +67,7 @@ fn invalid_config_is_reported_without_replacing_the_file() {
         "[defaults.color]\nsaturation = -1\n",
         "[defaults.detail]\nsharpen = 2\n",
         "[defaults.sensor]\ndenoise = inf\n",
+        "[defaults.sensor]\nreconstruction_preset = 'unknown'\n",
         "[ui",
     ] {
         std::fs::write(&path, contents).unwrap();
@@ -95,6 +97,7 @@ fn captured_defaults_exclude_photo_specific_edits_and_existing_sidecars_win() {
     edited.tone.saturation = 1.1;
     edited.detail.sharpen = 0.3;
     edited.raw.hot_pixels = true;
+    edited.raw.reconstruction_preset = ReconstructionPreset::Quality;
     for module in [Module::Light, Module::Color, Module::Detail, Module::Sensor] {
         defaults.capture(module, &edited);
     }
@@ -104,6 +107,7 @@ fn captured_defaults_exclude_photo_specific_edits_and_existing_sidecars_win() {
     assert_eq!(next.tone.saturation, 1.1);
     assert_eq!(next.detail.sharpen, 0.3);
     assert!(next.raw.hot_pixels);
+    assert_eq!(next.raw.reconstruction_preset, ReconstructionPreset::Fast);
     assert_eq!(next.geometry, baseline.geometry);
     assert_eq!(next.scene.calibration, baseline.scene.calibration);
     assert_eq!(next.scene.graduated, baseline.scene.graduated);
@@ -125,6 +129,11 @@ fn captured_defaults_exclude_photo_specific_edits_and_existing_sidecars_win() {
 
     let mut integer_raw = image;
     integer_raw.raw_integer = true;
+    integer_raw.cfa = Some(rawler::CFA::new("RGGB"));
+    assert_eq!(
+        defaults.for_image(&integer_raw).raw.reconstruction_preset,
+        ReconstructionPreset::Quality
+    );
     assert!(
         ModuleDefaults::default()
             .for_image(&integer_raw)

@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       verify_corpus:
-        description: Run the installed Native Corpus model (uses CORPUS_HF_TOKEN)
+        description: Run the installed AI reconstruction model (uses CORPUS_HF_TOKEN)
         type: boolean
         default: false
 env:
@@ -72,7 +72,7 @@ jobs:
         run: brew install little-cms2
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --features moebius,sam3 --all-targets -j 2 -- -D warnings
-      - name: Verify Native Corpus reconstruction
+      - name: Verify AI reconstruction
         if: github.event_name == 'workflow_dispatch' && inputs.verify_corpus
         shell: bash
         env:
@@ -80,7 +80,7 @@ jobs:
         run: |
           unset LIBTORCH_USE_PYTORCH LD_LIBRARY_PATH DYLD_LIBRARY_PATH
           python -m pip install uv
-          python tools/install_corpus.py
+          python tools/install_reconstruction.py
           unset HF_TOKEN
           cargo test --locked --test sensor_cleanup -- --ignored --nocapture
       - name: Native scheduler and layer tests

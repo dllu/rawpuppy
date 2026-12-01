@@ -72,7 +72,7 @@ def develop(engine, directory, spec, progress):
             if left + width < w:
                 strip[:, left + width :] = strip[:, xs[left + width :]]
             if not np.isfinite(strip).all():
-                raise ValueError("Nonfinite Native Corpus output")
+                raise ValueError("Nonfinite AI reconstruction output")
             output.write(strip)
         if spec["integer"]:
             # Collect the clipping provenance of each original CFA cell, then extend
@@ -122,27 +122,32 @@ def main():
                 directory = Path(request["job"]).resolve()
                 if directory.parent != root or not directory.name.startswith("job-"):
                     raise ValueError("Invalid work directory")
-                if engine is None:
+                preset = request.get("preset", "fast")
+                installed = profiles[preset]
+                if engine is None or engine.preset != preset:
+                    # The serial worker owns one resident model across all editors.
+                    engine = None
                     from .engine import Engine
 
-                    installed = json.loads(profile)
                     engine = Engine(
                         root,
+                        preset=preset,
                         trt=installed["backend"] == "TensorRT",
                         trt_tile=installed["tile"],
+                        batch=installed.get("batch", 1),
                         vulkan=installed["backend"] == "Vulkan",
                     )
                     if engine.label != installed["backend"]:
                         engine = None
                         raise RuntimeError(
-                            "Compute device changed. Run python3 tools/install_corpus.py again"
+                            "Compute device changed. Run python3 tools/install_reconstruction.py again"
                         )
 
                 def progress(done, total):
                     conn.sendall(json.dumps({"tiles": [done, total]}).encode() + b"\n")
 
                 develop(engine, directory, request, progress)
-                reply = {"backend": engine.label}
+                reply = {"backend": engine.label, "preset": preset}
             except Exception as exc:  # noqa: BLE001 (report individual request failures to the editor)
                 traceback.print_exc()
                 reply = {"error": f"{type(exc).__name__}: {exc}"}
@@ -152,6 +157,8 @@ def main():
                 pass
 
     profile = (root / "profile.json").read_bytes()
+    profiles = json.loads(profile)
+    profiles = profiles.get("presets", {"fast": profiles})
     last_job = None
     with ThreadPoolExecutor(max_workers=1) as queue, socket.socket() as server:
         server.bind(("127.0.0.1", 0))

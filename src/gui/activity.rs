@@ -350,7 +350,7 @@ impl Editor {
             self.cancel_busy_task();
         }
 
-        // 2. Native Corpus tile progress.
+        // 2. AI reconstruction tile progress.
         if let Some([done, total]) = self.reconstruction_progress {
             let pos = Pos2::new(area.right() - 14., area.top() + 14.);
             let fraction = (total > 0).then(|| done as f32 / total as f32);
@@ -370,9 +370,12 @@ impl Editor {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
                                     let text = if total == 0 {
-                                        "Preparing Native Corpus…".into()
+                                        "Preparing AI reconstruction…".into()
                                     } else {
-                                        format!("Native Corpus · {done}/{total}")
+                                        format!(
+                                            "{:?} reconstruction · {done}/{total}",
+                                            self.edits.raw.reconstruction_preset
+                                        )
                                     };
                                     ui.label(egui::RichText::new(text).small().strong());
                                 });

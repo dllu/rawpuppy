@@ -1,7 +1,6 @@
 # Sensor highlight recovery
 
-New integer RAW documents enable **Recover clipped highlights** under Sensor &
-detail. Existing sidecars keep their previous off behavior unless enabled. Its
+New integer RAW documents enable **Recover clipped highlights** under **Sensor**. Existing sidecars keep their previous off behavior unless enabled. Its
 false field is omitted from serialization, preserving old recipe hashes and
 generated layers. Float RAW, developed RGB and HDR imports preserve their values.
 Changing recovery changes the preceding recipe and requires regeneration of
@@ -11,7 +10,7 @@ Recovery runs in camera RGB after demosaicing/channel geometry and before camera
 calibration, scalar scene gains and AgX. Near-ceiling sensor samples in [0.98, 1]
 identify affected channels. Values above nominal white remain intact. Mask coverage
 interpolates continuously through the sampling footprint, with separate red/blue
-maps for CA. Native Corpus records these flags from the observed photosites after optional
+maps for CA. Bayer reconstruction records these flags from the observed photosites after optional
 hot-pixel correction.
 
 Intact channels remain exact. The remaining white-balanced channels estimate
@@ -26,7 +25,7 @@ The original sensor stays immutable. Learned RGB appends four three-bit masks
 inside each normal float's mantissa, using about one extra byte per pixel. The
 RGB prefix keeps its exact model/photometry values; the tail receives no gain.
 CPU and CUDA/Vulkan/Metal use the same layout, without an additional GPU storage
-binding or duplicated sensor allocation. Tests cover Native Corpus reconstruction, signed and above-white values,
+binding or duplicated sensor allocation. Tests cover AI reconstruction, signed and above-white values,
 clipping provenance and CPU/GPU composition.
 
 On two inspected GFX examples, recovery removed lavender from the selected bright

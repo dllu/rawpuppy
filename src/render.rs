@@ -1,6 +1,6 @@
 //! Backend selection, conservative CPU fallback, and one rendering interface for CLI and GUI.
 use crate::{
-    edits::Edits,
+    edits::{Edits, ReconstructionPreset},
     input::SensorImage,
     pipeline::{Pipeline, Rendered},
 };
@@ -25,6 +25,14 @@ pub enum CudaMemoryMode {
     System,
 }
 
+struct PreparedSource {
+    original: std::sync::Weak<SensorImage>,
+    hot: bool,
+    iso: u32,
+    preset: ReconstructionPreset,
+    pixels: Arc<SensorImage>,
+}
+
 pub struct Renderer {
     backend: Backend,
     #[cfg(feature = "gpu")]
@@ -37,7 +45,7 @@ pub struct Renderer {
     layers: Option<crate::synthesis::Layers>,
     #[cfg(feature = "moebius")]
     moebius: Option<crate::moebius::Moebius>,
-    reconstructed: Option<(std::sync::Weak<SensorImage>, bool, u32, Arc<SensorImage>)>,
+    reconstructed: Option<PreparedSource>,
 }
 impl Renderer {
     pub fn new(backend: Backend) -> Self {
@@ -86,19 +94,27 @@ impl Renderer {
         }
         let iso = edits.raw.denoise_iso.or(image.metadata.iso).unwrap_or(100);
         let hot = edits.raw.hot_pixels;
+        let preset = edits.raw.reconstruction_preset;
         let source = Arc::downgrade(&image);
-        if let Some((original, previous_hot, previous_iso, prepared)) = &self.reconstructed
-            && original.ptr_eq(&source)
-            && *previous_hot == hot
-            && *previous_iso == iso
+        if let Some(prepared) = &self.reconstructed
+            && prepared.original.ptr_eq(&source)
+            && prepared.hot == hot
+            && prepared.iso == iso
+            && prepared.preset == preset
         {
-            return Ok(prepared.clone());
+            return Ok(prepared.pixels.clone());
         }
         self.reconstructed = None;
         let prepared = Arc::new(crate::corpus::reconstruct_with_progress(
-            &image, hot, iso, progress,
+            &image, hot, iso, preset, progress,
         )?);
-        self.reconstructed = Some((source, hot, iso, prepared.clone()));
+        self.reconstructed = Some(PreparedSource {
+            original: source,
+            hot,
+            iso,
+            preset,
+            pixels: prepared.clone(),
+        });
         Ok(prepared)
     }
     pub(crate) fn estimate_agx(

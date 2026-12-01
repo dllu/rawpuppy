@@ -69,10 +69,12 @@ def device_index():
 
 
 class VulkanNetwork:
-    def __init__(self, root, model, tile, index):
+    def __init__(self, root, model, tile, index, preset):
         import ncnn
 
         cache = root / f"vulkan-{tile}-{version('pnnx')}-{version('ncnn')}"
+        if preset != "fast":
+            cache = cache.with_name(f"{preset}-{cache.name}")
         if not cache.is_dir():
             with tempfile.TemporaryDirectory(dir=root) as scratch:
                 scratch = Path(scratch)
@@ -107,7 +109,7 @@ class VulkanNetwork:
         if self.net.load_param(str(cache / "network.param")) or self.net.load_model(
             str(cache / "network.bin")
         ):
-            raise RuntimeError("Could not load converted Native Corpus Vulkan network")
+            raise RuntimeError("Could not load converted Vulkan reconstruction network")
 
     def __call__(self, *values):
         import ncnn
@@ -117,8 +119,8 @@ class VulkanNetwork:
             inputs = [ncnn.Mat(array) for array in arrays]
             for i, value in enumerate(inputs):
                 if ex.input(f"in{i}", value):
-                    raise ValueError("Could not bind Native Corpus Vulkan input")
+                    raise ValueError("Could not bind Vulkan reconstruction input")
             status, output = ex.extract("out0")
             if status:
-                raise RuntimeError("Native Corpus Vulkan execution failed")
+                raise RuntimeError("Vulkan reconstruction execution failed")
             return torch.from_numpy(np.array(output, copy=True))[None]

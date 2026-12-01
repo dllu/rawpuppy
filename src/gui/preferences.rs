@@ -73,7 +73,7 @@ impl Editor {
             Module::Color => "Use this saturation for new photos.",
             Module::Detail => "Save sharpening and local contrast for new photos.",
             Module::Sensor => {
-                "Save hot-pixel correction, highlight recovery and conditioning ISO for new photos."
+                "Save the reconstruction preset, denoising ISO, hot-pixel correction and highlight recovery for new photos."
             }
         };
         let label = if matches!(module, Module::Color) {
@@ -84,6 +84,16 @@ impl Editor {
         if ui.button(label).on_hover_text(hint).clicked() {
             let mut config = self.preferences.config.clone();
             config.defaults.capture(module, &self.edits);
+            if matches!(module, Module::Sensor)
+                && self.image.as_ref().is_some_and(|image| image.cfa.is_none())
+            {
+                config.defaults.sensor.reconstruction_preset = self
+                    .preferences
+                    .config
+                    .defaults
+                    .sensor
+                    .reconstruction_preset;
+            }
             match self.preferences.save(config) {
                 Ok(()) => self.status = format!("{} defaults saved for new photos", module.label()),
                 Err(error) => self.error = Some(format!("{error:#}")),

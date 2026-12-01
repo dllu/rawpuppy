@@ -33,19 +33,20 @@ Requires a recent stable Rust toolchain and Little CMS 2 development libraries
 (`liblcms2-dev` on Debian/Ubuntu; `brew install little-cms2` on macOS).
 Linux X11 windows also require `libxkbcommon-x11-0` at runtime.
 
-Bayer RAW editing uses the Native Corpus joint demosaicing and denoising model.
+Bayer RAW editing uses AI joint demosaicing and denoising. **Fast** is the default.
+Choose **Quality** under **Sensor** for fine detail or a large print.
 Install uv, obtain access to its DINOv3 backbone, then run the one-time setup
 before opening a RAW. Setup selects the local accelerator and primes its plans.
 [Model setup and device support](docs/learned-reconstruction.md)
 
 ```sh
-python3 tools/install_corpus.py
+python3 tools/install_reconstruction.py
 cargo build --release
 cargo run --release
 cargo run --release -- edit photo.raf
 cargo run --release -- inspect photo.raf
 cargo run --release -- perspective photo.raf --output corrected.png
-cargo run --release -- export photo.raf photo.png
+cargo run --release -- export photo.raf print.tif --reconstruction quality
 cargo run --release -- export photo.raf preview.jpg --max-edge 1800 --exposure 1
 cargo run --release -- recipe > edits.json
 cargo run --release -- save edits.json photo.raf.rawpuppy.xmp

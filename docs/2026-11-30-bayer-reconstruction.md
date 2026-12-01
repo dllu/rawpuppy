@@ -1,6 +1,6 @@
-# Native Corpus in the editor and exporter
+# Fast Bayer reconstruction in the editor and exporter
 
-Rawpuppy now develops Bayer photographs with the native nine-block Corpus 100k EMA profile from demosaic revision `3b2e916efab53dbc3114a978bd2e48aedd9ead83`. Its 38,434,392-byte restoration checkpoint has SHA-256 `8bc0a42fb0a27f6d7c629ab1d420404ac0ce41721a24418c80828c0c72507e8d`. The frozen DINOv3 ConvNeXt Small backbone is pinned to `421020015aa4266363db803b6049a529999afb1e`. The inference package runs independently of the research checkout. [Installation and operating guide](learned-reconstruction.md)
+Rawpuppy now develops Bayer photographs with the nine-block model now released as Fast from demosaic revision `3b2e916efab53dbc3114a978bd2e48aedd9ead83`. Its 38,434,392-byte restoration checkpoint has SHA-256 `8bc0a42fb0a27f6d7c629ab1d420404ac0ce41721a24418c80828c0c72507e8d`. The frozen DINOv3 ConvNeXt Small backbone is pinned to `421020015aa4266363db803b6049a529999afb1e`. The inference package runs independently of the research checkout. [Installation and operating guide](learned-reconstruction.md)
 
 ## Timing
 

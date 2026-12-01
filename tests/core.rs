@@ -1,7 +1,7 @@
 use image::ImageDecoder;
 use rawpuppy::{
     color::{self, OutputSpace},
-    edits::{Edits, Retouch, RetouchMode, ToneMapper},
+    edits::{Edits, ReconstructionPreset, Retouch, RetouchMode, ToneMapper},
     export,
     geometry::Geometry,
     input::{SensorImage, pixel_count},
@@ -44,6 +44,7 @@ fn legacy_raw_settings_use_camera_iso_and_overrides_roundtrip() {
             serde_json::from_value(serde_json::json!({"reconstruction":method,"denoise":0.01}))
                 .unwrap();
         assert_eq!(raw.denoise_iso, None);
+        assert_eq!(raw.reconstruction_preset, ReconstructionPreset::Fast);
     }
     let mut edits = Edits::default();
     edits.raw.denoise_iso = Some(6400);
@@ -51,6 +52,33 @@ fn legacy_raw_settings_use_camera_iso_and_overrides_roundtrip() {
     assert_eq!(copy.raw.denoise_iso, Some(6400));
     edits.raw.denoise_iso = Some(0);
     assert!(edits.validate().is_err());
+}
+
+#[test]
+fn reconstruction_preset_roundtrips_and_only_quality_changes_the_recipe() {
+    let mut edits = Edits::default();
+    assert!(
+        serde_json::to_value(&edits.raw)
+            .unwrap()
+            .get("reconstruction_preset")
+            .is_none()
+    );
+    let fast_hash = rawpuppy::synthesis::recipe_hash(&edits).unwrap();
+    edits.raw.reconstruction_preset = ReconstructionPreset::Quality;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("photo.raf.rawpuppy.xmp");
+    sidecar::save(&path, &edits).unwrap();
+    let mut loaded = sidecar::load(&path).unwrap();
+    assert_eq!(loaded, edits);
+    assert_ne!(
+        rawpuppy::synthesis::recipe_hash(&loaded).unwrap(),
+        fast_hash
+    );
+    loaded.raw.reconstruction_preset = ReconstructionPreset::Fast;
+    assert_eq!(
+        rawpuppy::synthesis::recipe_hash(&loaded).unwrap(),
+        fast_hash
+    );
 }
 
 #[test]

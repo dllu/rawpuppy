@@ -2,7 +2,7 @@ use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 use rawpuppy::{
     color::OutputSpace,
-    edits::Edits,
+    edits::{Edits, ReconstructionPreset},
     export,
     input::SensorImage,
     render::{Backend, Renderer},
@@ -69,6 +69,9 @@ enum Command {
         color_space: OutputSpace,
         #[arg(long)]
         overwrite: bool,
+        /// AI joint demosaicing and denoising preset. Defaults to the saved edit, or fast.
+        #[arg(long, value_enum)]
+        reconstruction: Option<ReconstructionPreset>,
         /// Override the camera ISO used for joint reconstruction.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         denoise_iso: Option<u32>,
@@ -200,6 +203,7 @@ fn main() -> Result<()> {
             color_space,
             overwrite,
             denoise_iso,
+            reconstruction,
         } => {
             let original = input.canonicalize()?;
             ensure!(
@@ -216,6 +220,11 @@ fn main() -> Result<()> {
                 sidecar::load_for_default(&input, Edits::for_image(&image))?
             };
             edits.scene.exposure += exposure;
+            if image.cfa.is_some()
+                && let Some(preset) = reconstruction
+            {
+                edits.raw.reconstruction_preset = preset;
+            }
             if denoise_iso.is_some() {
                 edits.raw.denoise_iso = denoise_iso;
             }
