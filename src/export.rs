@@ -63,19 +63,31 @@ pub fn rgba8(image: &Rendered, space: OutputSpace) -> Vec<u8> {
         .flat_map_iter(|p| {
             let rgb = color::apply(m, [p[0], p[1], p[2]]);
             [
-                quantize8(space.encode(rgb[0])),
-                quantize8(space.encode(rgb[1])),
-                quantize8(space.encode(rgb[2])),
-                quantize8(p[3]),
+                quantize8(space.encode(rgb[0]), 0.5),
+                quantize8(space.encode(rgb[1]), 0.5),
+                quantize8(space.encode(rgb[2]), 0.5),
+                quantize8(p[3], 0.5),
             ]
         })
         .collect()
 }
-fn quantize8(x: f32) -> u8 {
-    (x.clamp(0., 1.) * 255. + 0.5) as u8
+fn quantize8(x: f32, rounding: f32) -> u8 {
+    (x.clamp(0., 1.) * 255. + rounding) as u8
 }
 fn quantize16(x: f32) -> u16 {
     (x.clamp(0., 1.) * 65535. + 0.5) as u16
+}
+
+/// Stochastic rounding threshold for an sRGB JPEG. Two-pixel-wide patches give
+/// the dither enough low-frequency energy to survive JPEG's DCT quantization.
+fn jpeg_dither_threshold(x: usize, y: usize) -> f32 {
+    // JPEG coordinates fit in 16 bits. Hash the absolute patch coordinates so
+    // revisiting a stripe or changing the worker count gives identical pixels.
+    let mut hash = ((y as u32 / 2) << 16) | (x as u32 / 2);
+    hash = (hash ^ (hash >> 16)).wrapping_mul(0x7feb_352d);
+    hash = (hash ^ (hash >> 15)).wrapping_mul(0x846c_a68b);
+    hash ^= hash >> 16;
+    ((hash >> 20) as f32 + 0.5) / 4096.
 }
 
 struct JpegView<'a> {
@@ -128,11 +140,20 @@ impl image::GenericImageView for JpegView<'_> {
             let matrix = self.matrix;
             let space = self.space;
             cache.pixels[..end - begin]
-                .par_iter_mut()
-                .zip(&self.image.pixels[begin..end])
-                .for_each(|(out, pixel)| {
-                    let rgb = color::apply(matrix, [pixel[0], pixel[1], pixel[2]]);
-                    *out = rgb.map(|v| quantize8(space.encode(v)));
+                .par_chunks_mut(self.image.width)
+                .zip(self.image.pixels[begin..end].par_chunks(self.image.width))
+                .enumerate()
+                .for_each(|(row, (out, pixels))| {
+                    for (x, (out, &[r, g, b, _])) in out.iter_mut().zip(pixels).enumerate() {
+                        *out = if space == OutputSpace::Srgb {
+                            // The render is already in linear sRGB. A shared threshold
+                            // preserves neutral colors during the final rounding step.
+                            let threshold = jpeg_dither_threshold(x, start + row);
+                            [r, g, b].map(|v| quantize8(color::srgb_encode(v), threshold))
+                        } else {
+                            color::apply(matrix, [r, g, b]).map(|v| quantize8(space.encode(v), 0.5))
+                        };
+                    }
                 });
             cache.start = start;
         }
@@ -462,12 +483,24 @@ mod tests {
                 OutputSpace::Rec2020,
             ] {
                 let icc = profile(space).unwrap().icc().unwrap();
-                let rgb: Vec<u8> = rgba8(&image, space)
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .flat_map(|p| p[..3].iter().copied())
-                    .collect();
+                let rgb: Vec<u8> = if space == OutputSpace::Srgb {
+                    image
+                        .pixels
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(i, &[r, g, b, _])| {
+                            let threshold = jpeg_dither_threshold(i % width, i / width);
+                            [r, g, b].map(|v| quantize8(color::srgb_encode(v), threshold))
+                        })
+                        .collect()
+                } else {
+                    rgba8(&image, space)
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .flat_map(|p| p[..3].iter().copied())
+                        .collect()
+                };
                 let mut expected = Vec::new();
                 let mut encoder =
                     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut expected, 95);
@@ -485,6 +518,57 @@ mod tests {
                 assert_eq!(image.pixels, original);
                 assert!(view.cache.borrow().pixels.len() * 3 <= 1_048_576.max(width * 3 * 8));
             }
+        }
+    }
+
+    #[test]
+    fn srgb_jpeg_preserves_intermediate_shades_in_a_dark_gradient_after_compression() {
+        let (width, height) = (1024, 128);
+        // A smooth 16-bit sky spanning just twelve 8-bit sRGB steps.
+        let code = |x: usize| (257. * (4. + 12. * x as f32 / (width - 1) as f32)).round() / 257.;
+        let image = Rendered {
+            width,
+            height,
+            pixels: (0..width * height)
+                .map(|i| {
+                    let v = color::srgb_decode(code(i % width) / 255.);
+                    [v, v, v, 1.]
+                })
+                .collect(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sky.jpg");
+        write(&path, &image, OutputSpace::Srgb, false).unwrap();
+        let decoded = image::open(path).unwrap().into_rgb8();
+        let mut errors = vec![0.; (width / 32) * (height / 32)];
+        for (x, y, &image::Rgb([r, g, b])) in decoded.enumerate_pixels() {
+            assert_eq!([g, b], [r, r]);
+            let tile = (y as usize / 32) * (width / 32) + x as usize / 32;
+            errors[tile] += f32::from(r) - code(x as usize);
+        }
+        let rms = (errors.iter().map(|sum| (sum / 1024.).powi(2)).sum::<f32>()
+            / errors.len() as f32)
+            .sqrt();
+        assert!(rms < 0.09, "32×32 local mean error was {rms} sRGB codes");
+    }
+
+    #[test]
+    fn srgb_jpeg_dithering_keeps_exact_codes_and_clipped_endpoints() {
+        use image::GenericImageView;
+        let (width, height) = (258, 32);
+        let image = Rendered {
+            width,
+            height,
+            pixels: (0..width * height)
+                .map(|i| {
+                    let v = color::srgb_decode(((i % width) as f32 - 1.) / 255.);
+                    [v, v, v, 1.]
+                })
+                .collect(),
+        };
+        let view = JpegView::new(&image, OutputSpace::Srgb).unwrap();
+        for (x, _, pixel) in view.pixels() {
+            assert_eq!(pixel.0, [x.saturating_sub(1).min(255) as u8; 3]);
         }
     }
 

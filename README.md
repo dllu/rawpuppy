@@ -63,7 +63,8 @@ cargo run --release --all-features -- edit photo.raf
 
 These additional tools use [Moebius](docs/moebius.md) and [SAM 3](docs/perspective-correction.md#optional-sam-3).
 
-PNG/TIFF export is 16-bit; JPEG is 8-bit. `--color-space` selects sRGB,
+PNG and TIFF export at 16 bits. JPEG exports at 8 bits, with automatic dithering
+for smooth gradients in sRGB. `--color-space` selects sRGB,
 Display P3, Adobe RGB, Rec.2020, or linear sRGB, with embedded ICC profiles.
 TIFF automatically uses BigTIFF when its size requires 64-bit offsets.
 EXR stores floating-point linear sRGB with explicit primaries
