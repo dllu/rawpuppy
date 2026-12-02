@@ -16,14 +16,42 @@ fn detail_roundtrips_without_invalidating_saved_fills_or_changing_legacy_recipes
     edits.detail = DetailEdits {
         sharpen: 0.2,
         local_contrast: 0.25,
+        ..Default::default()
     };
     assert_eq!(synthesis::recipe_hash(&edits).unwrap(), hash);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("photo.rawpuppy.xmp");
     sidecar::save(&path, &edits).unwrap();
     assert_eq!(sidecar::load(&path).unwrap(), edits);
-    for value in [f32::NAN, f32::INFINITY, -0.01, 1.01] {
+    for value in [f32::NAN, f32::INFINITY, -0.01, 4.01] {
         edits.detail.sharpen = value;
+        assert!(edits.validate().is_err());
+    }
+    let legacy: DetailEdits =
+        serde_json::from_str(r#"{"sharpen":1,"local_contrast":0.68}"#).unwrap();
+    assert!(legacy.sharpen_radius.is_none());
+    edits.detail = legacy;
+    edits.validate().unwrap();
+    assert!(
+        !serde_json::to_string(&edits.detail)
+            .unwrap()
+            .contains("radius")
+    );
+    edits.detail.local_contrast = 1.7;
+    edits.validate().unwrap();
+    let source = source();
+    let actual = Pipeline::compile(&source, &edits)
+        .unwrap()
+        .render(None)
+        .unwrap();
+    edits.detail.sharpen_radius = Some(DetailEdits::DEFAULT_RADIUS);
+    let explicit = Pipeline::compile(&source, &edits)
+        .unwrap()
+        .render(None)
+        .unwrap();
+    assert_eq!(actual.pixels, explicit.pixels);
+    for radius in [0., 4.01, f32::NAN] {
+        edits.detail.sharpen_radius = Some(radius);
         assert!(edits.validate().is_err());
     }
     let image = SensorImage::from_rgb(16, 16, vec![0.2; 16 * 16 * 3]).unwrap();
@@ -55,6 +83,7 @@ fn final_detail_matches_pipeline_and_streamed_export_strips() {
         detail: DetailEdits {
             sharpen: 0.2,
             local_contrast: 0.35,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -134,6 +163,7 @@ fn generated_pixels_receive_the_same_final_detail_as_the_photo() {
     edits.detail = DetailEdits {
         sharpen: 0.2,
         local_contrast: 0.4,
+        ..Default::default()
     };
     let actual = renderer.render(image.clone(), &edits, None).unwrap();
     assert!(
@@ -170,6 +200,7 @@ fn spatial_detail_matches_cpu_after_native_gpu_composition() {
         detail: DetailEdits {
             sharpen: 0.2,
             local_contrast: 0.4,
+            ..Default::default()
         },
         ..Default::default()
     };

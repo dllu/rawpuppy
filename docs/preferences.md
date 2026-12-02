@@ -31,6 +31,7 @@ saturation = 1.05
 
 [defaults.detail]
 sharpen = 0.2
+sharpen_radius = 1.2
 local_contrast = 0.0
 
 [defaults.sensor]
@@ -45,7 +46,7 @@ hot_pixels = false
 
 **Save as default** in Light, Tone mapping, Detail and Sensor saves the
 corresponding values for future photos. Light saves exposure and vignetting;
-Tone mapping saves saturation. Detail saves both amounts. Sensor saves the reconstruction preset, hot-pixel
+Tone mapping saves saturation. Detail saves sharpening amount, radius and local contrast. Sensor saves the reconstruction preset, hot-pixel
 correction, the denoising ISO override and the highlight recovery setting.
 Illuminant, channel calibration, geometry, graduated filters, retouch and generated
 fills remain photo-specific.

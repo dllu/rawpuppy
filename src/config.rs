@@ -78,12 +78,14 @@ impl Default for ColorDefaults {
 #[serde(default, deny_unknown_fields)]
 pub struct DetailDefaults {
     pub sharpen: f32,
+    pub sharpen_radius: f32,
     pub local_contrast: f32,
 }
 impl Default for DetailDefaults {
     fn default() -> Self {
         Self {
             sharpen: 0.2,
+            sharpen_radius: DetailEdits::DEFAULT_RADIUS,
             local_contrast: 0.,
         }
     }
@@ -137,6 +139,7 @@ impl ModuleDefaults {
         edits.tone.saturation = self.color.saturation;
         edits.detail = DetailEdits {
             sharpen: self.detail.sharpen,
+            sharpen_radius: Some(self.detail.sharpen_radius),
             local_contrast: self.detail.local_contrast,
         };
         edits.raw.hot_pixels = self.sensor.hot_pixels;
@@ -159,6 +162,10 @@ impl ModuleDefaults {
             Module::Detail => {
                 self.detail = DetailDefaults {
                     sharpen: edits.detail.sharpen,
+                    sharpen_radius: edits
+                        .detail
+                        .sharpen_radius
+                        .unwrap_or(DetailEdits::DEFAULT_RADIUS),
                     local_contrast: edits.detail.local_contrast,
                 }
             }

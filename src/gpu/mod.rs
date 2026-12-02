@@ -193,7 +193,7 @@ impl GpuRenderer {
         width: usize,
         height: usize,
     ) -> Result<Rendered> {
-        if !edits.detail.is_default() {
+        if edits.detail.enabled() {
             let pipeline = Pipeline::compile(&image, edits)?;
             let plan = crate::detail::Plan::new(
                 &edits.detail,
@@ -430,6 +430,7 @@ impl ShaderArguments {
             layers, offsets, region, width, height, &mut index, max_bytes,
         )?;
         let agx_offset = u32::try_from(params.len())?;
+        params.extend([edits.tone.agx.highlight_purity, pipeline.agx_reference_peak]);
         if let Some(formation) = &pipeline.agx_formation {
             params.extend(formation.input.into_iter().flatten());
             params.extend(formation.output.into_iter().flatten());

@@ -244,12 +244,12 @@ impl Renderer {
         width: usize,
         height: usize,
     ) -> Result<Rendered> {
-        if !edits.detail.is_default() {
+        if edits.detail.enabled() {
             edits.validate()?;
             let m = &image.metadata;
             let source = [
-                ((m.width as f32 * edits.geometry.crop[2]).round() as usize).max(1),
-                ((m.height as f32 * edits.geometry.crop[3]).round() as usize).max(1),
+                ((m.width as f64 * edits.geometry.crop[2] as f64).round() as usize).max(1),
+                ((m.height as f64 * edits.geometry.crop[3] as f64).round() as usize).max(1),
             ];
             let plan = crate::detail::Plan::new(&edits.detail, region, [width, height], source)?;
             return crate::detail::render(&plan, region, width, height, |region, width, height| {

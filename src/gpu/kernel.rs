@@ -447,6 +447,70 @@ fn adjustable_tone(rgb: Pixel, p: &Array<f32>, offset: usize) -> Pixel {
 }
 
 #[cube]
+fn form_agx(scene: Pixel, p: &Array<f32>, lut: &Array<f32>, mode: u32, offset: usize) -> Pixel {
+    if mode == 2 {
+        photographic_tone(scene, p, lut)
+    } else {
+        adjustable_tone(scene, p, offset + 2)
+    }
+}
+
+#[cube]
+fn smooth_unit(t: f32) -> f32 {
+    let t = bounded(t, 0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+#[cube]
+fn agx_highlight(
+    scene: Pixel,
+    p: &Array<f32>,
+    lut: &Array<f32>,
+    mode: u32,
+    offset: usize,
+) -> Pixel {
+    let mut formed = form_agx(scene, p, lut, mode, offset);
+    let amount = p[offset];
+    let anchor = p[offset + 1];
+    let peak = f32::max(scene.r, f32::max(scene.g, scene.b));
+    if amount > 0. && peak > anchor {
+        let chroma = (peak - f32::min(scene.r, f32::min(scene.g, scene.b))) / peak;
+        let mix =
+            amount * smooth_unit((chroma - 0.15) / 0.65) * smooth_unit((peak / anchor - 1.) / 3.);
+        if mix > 0. {
+            let scale = anchor / peak;
+            let reference = form_agx(
+                Pixel {
+                    r: scene.r * scale,
+                    g: scene.g * scale,
+                    b: scene.b * scale,
+                    a: 1.,
+                },
+                p,
+                lut,
+                mode,
+                offset,
+            );
+            let top = f32::max(reference.r, f32::max(reference.g, reference.b));
+            if top > 1e-7 {
+                let gain = f32::max(formed.r, f32::max(formed.g, formed.b)) / top;
+                formed = blend(
+                    formed,
+                    Pixel {
+                        r: reference.r * gain,
+                        g: reference.g * gain,
+                        b: reference.b * gain,
+                        a: 1.,
+                    },
+                    mix,
+                );
+            }
+        }
+    }
+    formed
+}
+
+#[cube]
 fn luma(rgb: Pixel) -> f32 {
     0.212639 * rgb.r + 0.7151687 * rgb.g + 0.07219232 * rgb.b
 }
@@ -515,10 +579,8 @@ fn base(
             };
             if d[17] == 1 {
                 calibrated = tone(calibrated);
-            } else if d[17] == 2 {
-                calibrated = photographic_tone(calibrated, p, agx_lattice);
-            } else if d[17] == 3 {
-                calibrated = adjustable_tone(calibrated, p, d[32] as usize);
+            } else if d[17] >= 2 {
+                calibrated = agx_highlight(calibrated, p, agx_lattice, d[17], d[32] as usize);
             }
             let l = luma(calibrated);
             Pixel {

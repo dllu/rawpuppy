@@ -633,6 +633,9 @@ fn check_backend(backend: Backend, memory: CudaMemoryMode) {
             ] {
                 edits.tone.mapper = tone;
                 edits.tone.agx = Default::default();
+                if orientation % 2 == 0 {
+                    edits.tone.agx.highlight_purity = 0.8;
+                }
                 if adjustable {
                     edits.tone.agx.black_ev = -6.4;
                     edits.tone.agx.white_ev = 4.8;

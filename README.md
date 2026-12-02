@@ -104,8 +104,8 @@ and draggable crop edges (`C`). Crop fits the corrected image and allows a small
 margin for later fills. The automatic crop can fit the largest gap-free area or
 the selected aspect ratio. Draw a horizontal or vertical line with **Straighten** (`S`)
 to level a photo, or adjust rotation in 0.1° steps. Toggle the grid independently with `G`.
-Draw a graduated filter directly on the image under **Light**. **Detail** provides subtle
-sharpening and local contrast. Detailed geometry controls live under **Advanced geometry**.
+Draw a graduated filter directly on the image under **Light**. Use **Highlight purity** under AgX for neon and bright colored lights.
+**Detail** provides sharpening amount, radius and edge-aware local contrast. Detailed geometry controls live under **Advanced geometry**.
 See [perspective and crop](docs/perspective-correction.md) and [direct controls and detail](docs/detail-and-direct-controls.md).
 **Preferences…** controls text size and the wider sidebar. New photos start with
 +0.7 EV, subtle saturation and sharpening; **Save as default** in supported modules

@@ -30,7 +30,13 @@ pub struct AgxEdits {
     pub lift: f32,
     pub brightness: f32,
     pub preserve_hue: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub highlight_purity: f32,
     pub primaries: Primaries,
+}
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.
 }
 
 impl Default for AgxEdits {
@@ -54,6 +60,7 @@ impl Default for AgxEdits {
             lift: 0.,
             brightness: 1.,
             preserve_hue: 0.6,
+            highlight_purity: 0.,
             primaries: Primaries::default(),
         }
     }
@@ -106,6 +113,7 @@ impl AgxEdits {
     pub(crate) fn uses_lattice(&self) -> bool {
         Self {
             range_margin: Self::default().range_margin,
+            highlight_purity: 0.,
             ..*self
         }
         .is_default()
@@ -145,7 +153,8 @@ impl AgxEdits {
             (0. ..=2.).contains(&self.slope)
                 && (-0.5..=0.5).contains(&self.lift)
                 && (0.25..=4.).contains(&self.brightness)
-                && (0. ..=1.).contains(&self.preserve_hue),
+                && (0. ..=1.).contains(&self.preserve_hue)
+                && (0. ..=1.).contains(&self.highlight_purity),
             "Invalid AgX look settings"
         );
         let p = self.primaries;

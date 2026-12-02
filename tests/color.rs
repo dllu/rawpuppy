@@ -431,6 +431,46 @@ fn photographic_agx_preserves_gray_and_matches_independent_oracle_samples() {
 }
 
 #[test]
+fn highlight_purity_recovers_chromatic_lights_and_leaves_neutrals_and_shadows_alone() {
+    for custom in [false, true] {
+        let mut edits = Edits::default();
+        if custom {
+            edits.tone.agx.contrast = 3.;
+        }
+        for scene in [
+            [32., 0.15, 0.04],
+            [0.1, 32., 0.15],
+            [0.1, 0.02, 32.],
+            [8.; 3],
+            [8., 7.8, 7.6],
+            [0.18, 0.02, 0.01],
+        ] {
+            let image = SensorImage::from_rgb(2, 2, scene.repeat(4)).unwrap();
+            let render = |purity, edits: &mut Edits| {
+                edits.tone.agx.highlight_purity = purity;
+                Pipeline::compile(&image, edits).unwrap().sample([0.5; 2])
+            };
+            let off = render(0., &mut edits);
+            let on = render(1., &mut edits);
+            if scene.contains(&32.) {
+                let c = scene.iter().position(|v| *v == 32.).unwrap();
+                assert!((on[c] - off[c]).abs() < 1e-5);
+                assert!(
+                    on[(c + 1) % 3] < off[(c + 1) % 3] - 0.2,
+                    "{scene:?}: {off:?} {on:?}"
+                );
+                let half = render(0.5, &mut edits);
+                assert!(
+                    (half[(c + 1) % 3] - (on[(c + 1) % 3] + off[(c + 1) % 3]) * 0.5).abs() < 1e-5
+                );
+            } else {
+                assert_eq!(off, on);
+            }
+        }
+    }
+}
+
+#[test]
 fn old_agx_recipes_keep_their_original_transform() {
     let edits: Edits =
         serde_json::from_str(r#"{"tone":{"mapper":"agx","saturation":1.0}}"#).unwrap();
@@ -464,6 +504,7 @@ fn adjustable_agx_round_trips_sidecars_without_changing_default_recipe_hashes() 
     assert_eq!(rawpuppy::synthesis::recipe_hash(&edited).unwrap(), hash);
     edited.tone.agx.white_ev = 4.25;
     edited.tone.agx.primaries.rotation[0] = 12.;
+    edited.tone.agx.highlight_purity = 0.75;
     assert_ne!(rawpuppy::synthesis::recipe_hash(&edited).unwrap(), hash);
 
     let directory = tempfile::tempdir().unwrap();

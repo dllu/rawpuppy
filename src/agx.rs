@@ -51,6 +51,42 @@ pub fn shaper(x: f32) -> f32 {
 pub fn map(rgb: [f32; 3]) -> [f32; 3] {
     map_lattice(rgb, lattice(), GRID)
 }
+/// Use the same AgX look one stop above its pivot as a chromaticity reference.
+/// Match its strongest channel to the actual highlight, so increasing purity
+/// can trade luminance for color even after the ordinary shoulder reaches white.
+pub(crate) fn map_highlight(
+    scene: [f32; 3],
+    amount: f32,
+    reference_peak: f32,
+    form: impl Fn([f32; 3]) -> [f32; 3],
+) -> [f32; 3] {
+    let formed = form(scene);
+    let peak = |[r, g, b]: [f32; 3]| r.max(g).max(b);
+    let source_peak = peak(scene);
+    if amount == 0. || source_peak <= reference_peak {
+        return formed;
+    }
+    let min = scene[0].min(scene[1]).min(scene[2]);
+    let smooth = |t: f32| {
+        let t = t.clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    };
+    // Exclude nearly neutral lights and fade in over the next two stops.
+    let chroma = (source_peak - min) / source_peak;
+    let mix =
+        amount * smooth((chroma - 0.15) / 0.65) * smooth((source_peak / reference_peak - 1.) / 3.);
+    if mix == 0. {
+        return formed;
+    }
+    let reference = form(scene.map(|v| v * (reference_peak / source_peak)));
+    let top = peak(reference);
+    if top <= 1e-7 {
+        return formed;
+    }
+    let gain = peak(formed) / top;
+    std::array::from_fn(|i| formed[i] + mix * (reference[i] * gain - formed[i]))
+}
+
 pub(crate) fn rec2020_in_gamut(rgb: [f32; 3]) -> [f32; 3] {
     let mut v = color::apply(TO_REC2020, rgb);
     let min = v.into_iter().fold(f32::INFINITY, f32::min);

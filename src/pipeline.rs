@@ -33,6 +33,7 @@ pub struct Pipeline<'a> {
     pub gradient: [f32; 2],
     pub retouch_index: Vec<Vec<usize>>,
     pub heal_offsets: Vec<[f32; 3]>,
+    pub(crate) agx_reference_peak: f32,
     pub(crate) agx_formation: Option<crate::agx::Formation>,
 }
 
@@ -79,6 +80,7 @@ impl<'a> Pipeline<'a> {
             retouch_index,
             heal_offsets: Vec::new(),
             agx_formation,
+            agx_reference_peak: crate::agx::MID_GRAY * (edits.tone.agx.pivot_ev + 1.).exp2(),
         };
         pipeline.heal_offsets = edits
             .display
@@ -144,10 +146,15 @@ impl<'a> Pipeline<'a> {
         };
         let rgb = match self.edits.tone.mapper {
             ToneMapper::Agx => color::agx_legacy(rgb),
-            ToneMapper::AgxSdr => match &self.agx_formation {
-                Some(formation) => formation.map(rgb),
-                None => color::agx(rgb),
-            },
+            ToneMapper::AgxSdr => crate::agx::map_highlight(
+                rgb,
+                self.edits.tone.agx.highlight_purity,
+                self.agx_reference_peak,
+                |scene| match &self.agx_formation {
+                    Some(formation) => formation.map(scene),
+                    None => color::agx(scene),
+                },
+            ),
             ToneMapper::Linear => rgb,
         };
         let luma = color::luminance(rgb);
@@ -219,7 +226,7 @@ impl<'a> Pipeline<'a> {
 
     /// Viewport rendering reads the original at every zoom level, including 1:1.
     pub fn render_region(&self, region: [f32; 4], width: usize, height: usize) -> Result<Rendered> {
-        if !self.edits.detail.is_default() {
+        if self.edits.detail.enabled() {
             let plan = crate::detail::Plan::new(
                 &self.edits.detail,
                 region,

@@ -93,6 +93,14 @@ impl Editor {
         );
         agx.clamp_pivot();
         linear_slider(ui, &mut agx.contrast, 0.5..=5., 0.1..=8., "Contrast", "");
+        control(
+            ui,
+            &mut agx.highlight_purity,
+            0. ..=1.,
+            "Highlight purity",
+            "",
+        )
+        .on_hover_text("Retain saturated color in bright lights as AgX rolls toward white.");
         egui::CollapsingHeader::new("Curve shaping").show_unindented(ui, |ui| {
             plot_curve(ui, agx);
             control(ui, &mut agx.toe_power, 0.5..=8., "Toe power", "");

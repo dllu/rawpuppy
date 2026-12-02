@@ -65,7 +65,7 @@ fn invalid_config_is_reported_without_replacing_the_file() {
         "[ui]\nfont_szie = 18\n",
         "[defaults.light]\nexposure = 40\n",
         "[defaults.color]\nsaturation = -1\n",
-        "[defaults.detail]\nsharpen = 2\n",
+        "[defaults.detail]\nsharpen = 5\n",
         "[defaults.sensor]\ndenoise = inf\n",
         "[defaults.sensor]\nreconstruction_preset = 'unknown'\n",
         "[ui",
@@ -96,6 +96,7 @@ fn captured_defaults_exclude_photo_specific_edits_and_existing_sidecars_win() {
     edited.geometry.crop = [0.1, 0.1, 0.8, 0.8];
     edited.tone.saturation = 1.1;
     edited.detail.sharpen = 0.3;
+    edited.detail.sharpen_radius = Some(2.1);
     edited.raw.hot_pixels = true;
     edited.raw.reconstruction_preset = ReconstructionPreset::Quality;
     for module in [Module::Light, Module::Color, Module::Detail, Module::Sensor] {
@@ -106,6 +107,7 @@ fn captured_defaults_exclude_photo_specific_edits_and_existing_sidecars_win() {
     assert_eq!(next.scene.vignette, [0.5, 0.1]);
     assert_eq!(next.tone.saturation, 1.1);
     assert_eq!(next.detail.sharpen, 0.3);
+    assert_eq!(next.detail.sharpen_radius, Some(2.1));
     assert!(next.raw.hot_pixels);
     assert_eq!(next.raw.reconstruction_preset, ReconstructionPreset::Fast);
     assert_eq!(next.geometry, baseline.geometry);

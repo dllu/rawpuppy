@@ -32,16 +32,46 @@ impl Default for Edits {
     }
 }
 
-/// Final luminance-only spatial enhancement. Historical recipes remain off.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+/// Final luminance-only spatial enhancement.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct DetailEdits {
     pub sharpen: f32,
+    /// Gaussian sigma in full-resolution output pixels. Absent in fixed-radius recipes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharpen_radius: Option<f32>,
     pub local_contrast: f32,
 }
+impl Default for DetailEdits {
+    fn default() -> Self {
+        Self {
+            sharpen: 0.,
+            sharpen_radius: Some(Self::DEFAULT_RADIUS),
+            local_contrast: 0.,
+        }
+    }
+}
+
 impl DetailEdits {
+    pub const DEFAULT_RADIUS: f32 = 1.2;
+    pub const RADIUS: std::ops::RangeInclusive<f32> = 0.4..=4.;
+    pub const SHARPEN: std::ops::RangeInclusive<f32> = 0. ..=4.;
+    pub const LOCAL_CONTRAST: std::ops::RangeInclusive<f32> = 0. ..=2.;
+
+    pub(crate) fn filter_radius(&self) -> Option<f32> {
+        // Amounts beyond the old sliders always request the adjustable filter,
+        // including in a hand-written recipe that only sets local contrast.
+        self.sharpen_radius.or_else(|| {
+            (self.sharpen > 1. || self.local_contrast > 1.).then_some(Self::DEFAULT_RADIUS)
+        })
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.sharpen > 0. || self.local_contrast > 0.
+    }
+
     pub fn is_default(&self) -> bool {
-        self.sharpen == 0. && self.local_contrast == 0.
+        *self == Self::default()
     }
 }
 
@@ -392,9 +422,13 @@ impl Edits {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            (0. ..=1.).contains(&self.detail.sharpen)
-                && (0. ..=1.).contains(&self.detail.local_contrast),
-            "Detail amounts must be in [0,1]"
+            DetailEdits::SHARPEN.contains(&self.detail.sharpen)
+                && DetailEdits::LOCAL_CONTRAST.contains(&self.detail.local_contrast)
+                && self
+                    .detail
+                    .sharpen_radius
+                    .is_none_or(|radius| DetailEdits::RADIUS.contains(&radius)),
+            "Invalid detail amount or sharpening radius"
         );
         ensure!(
             self.version == 1,

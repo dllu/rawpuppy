@@ -28,37 +28,46 @@ Existing direct crop handles, perspective guides and neutral-area color
 calibration remain available. Shift-wheel changes the retouch/removal brush
 radius on the photo, without zooming it.
 
-**Detail** has separate sharpening and local contrast amounts. New documents
-start with sharpening at 0.2 and local contrast off. Existing sidecars retain
-their prior rendering; zero detail is omitted when serializing historical
-recipes. The detail stage runs after retouch, curves, toning and generated fills,
-before output color conversion. Changing it does not invalidate saved fills or
-sharpen an inference context twice. Perspective analysis excludes detail edits.
+## Highlight color
 
-The implementation is independent of Darktable. Its manual describes
-[line-based leveling](https://www.darktable.org/2024/12/howto-in-5.0/)
-and [edge-aware local contrast](https://docs.darktable.org/usermanual/development/en/module-reference/processing-modules/local-contrast/).
-Its [sharpen documentation](https://docs.darktable.org/usermanual/development/en/module-reference/processing-modules/sharpen/)
-also explains why large unsharp-mask radii are undesirable. These informed the
-interaction and conservative defaults; no Darktable processing code was copied.
+Under **Tone mapping → AgX**, increase **Highlight purity** to retain color in
+neon, LEDs and bright reflections. Start around 0.7 for a sign with white-looking
+lettering. At high values, adjacent bright red strokes can merge on an sRGB
+display. Zero uses the original AgX look.
 
-Detail operates on log luminance and applies one scalar RGB gain, preserving
-chromatic ratios and unbounded HDR values. Sharpening uses a small binomial
-neighborhood, a noise threshold, strong-edge attenuation, and a clamp to observed
-local extrema. Local contrast uses three scales of separable bilateral diffusion,
-guided by the original luminance. Range rejection prevents mixing across strong
-edges; bounded residuals and local extrema constrain overshoot. Transparent
-samples do not contribute, and nonpositive luminance is left unchanged.
+Rawpuppy evaluates the same AgX look at a lower exposure for bright, chromatic
+pixels. It matches the strongest channel of that reference to the highlight,
+then blends the channel ratios in display-linear RGB. The reference uses the
+photo’s AgX pivot, contrast and primaries. The effect fades in with brightness
+and scene chroma. Neutral whites follow the usual shoulder.
 
-Fine sharpening attenuates in reduced previews to avoid exaggerating unresolved
-texture; use 100% to judge it. Local contrast scales with the full image's shorter
-output dimension, keeping its physical footprint consistent across viewport and
-export strips. This is a conservative detail enhancer, not lens deconvolution or
-missed-focus reconstruction.
+## Detail
 
-The RAW/color/geometry composition remains on the selected backend. The final
-spatial detail filter currently runs on CPU using Rayon, on bounded overlapping
-tiles with complete dependency aprons; it requires no second full-size RGB
-intermediate. CPU, Vulkan, Metal and CUDA entry points share this final stage.
-Metal is structurally supported but was not physically tested on this Linux
-machine. Setting both amounts to zero skips the stage completely.
+Judge **Sharpen amount** and **Sharpen radius** at 100%. Radius is the Gaussian
+standard deviation in full-resolution output pixels, from 0.4 to 4. Increasing
+it emphasizes wider transitions. Amount runs from 0 to 4. New photos start at
+1.2 px and 0.2 amount. The filter thresholds small luminance differences, rejects
+neighbors across strong edges, and limits overshoot at edges and on flat plateaus.
+
+**Local contrast** runs from 0 to 2 and starts at zero. It enhances structure
+between a fine and a broad edge-aware average. The broad scale follows the
+shorter image dimension. A threshold on this band keeps slight sky variations
+quiet, and a soft limit controls the strongest changes. Both filters use a
+single RGB gain derived from log luminance, including for HDR output.
+
+Opening an older sidecar retains its original detail rendering. Changing a
+detail control switches that photo to the adjustable filter. Undo restores the
+previous rendering. Both detail amounts and the radius can be saved as editor
+defaults.
+
+Detail runs after retouch, curves, toning and generated fills, before output
+color conversion. Preview and export share the same CPU filter on bounded tiles
+with overlapping borders. Photo composition uses the selected CPU or GPU
+backend. Saved fills keep their recipe hashes when detail changes. The generation
+context and perspective analysis exclude this output stage. Setting both amounts
+to zero skips spatial processing.
+
+Darktable documents [line-based leveling](https://www.darktable.org/2024/12/howto-in-5.0/)
+and the processing controls that informed these independent filters in its [sharpen](https://docs.darktable.org/usermanual/development/en/module-reference/processing-modules/sharpen/)
+and [local contrast](https://docs.darktable.org/usermanual/development/en/module-reference/processing-modules/local-contrast/)
+manuals.
