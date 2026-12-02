@@ -5,24 +5,23 @@ use super::*;
 impl Editor {
     pub(super) fn grid_controls(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.framing.show_grid, "Show grid (G)");
-        egui::ComboBox::from_label("Main guides")
-            .selected_text(self.framing.grid.label())
-            .show_ui(ui, |ui| {
-                for grid in [
-                    Grid::Thirds,
-                    Grid::Golden,
-                    Grid::Diagonals,
-                    Grid::Center,
-                    Grid::Architecture,
-                ] {
-                    if ui
-                        .selectable_value(&mut self.framing.grid, grid, grid.label())
-                        .changed()
-                    {
-                        self.framing.show_grid = true;
-                    }
+        ui.menu_button(self.framing.grid.label(), |ui| {
+            for grid in [
+                Grid::Thirds,
+                Grid::Golden,
+                Grid::Diagonals,
+                Grid::Center,
+                Grid::Architecture,
+            ] {
+                if ui
+                    .selectable_value(&mut self.framing.grid, grid, grid.label())
+                    .clicked()
+                {
+                    self.framing.show_grid = true;
+                    ui.close();
                 }
-            });
+            }
+        });
         if ui
             .checkbox(&mut self.framing.fine_grid, "Fine grid")
             .changed()

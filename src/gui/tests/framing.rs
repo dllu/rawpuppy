@@ -60,6 +60,53 @@ fn drag(app: &mut Editor, ctx: &egui::Context, time: f64, start: Pos2, end: Pos2
         vec![button(end, false, egui::PointerButton::Primary)],
     );
 }
+
+#[test]
+fn grid_style_submenu_stays_open_for_pointer_selection() {
+    let (mut app, ctx, _) = editor();
+    let mut draw = |events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 600.))),
+                events,
+                ..Default::default()
+            },
+            |ui| app.canvas_toolbar(ui),
+        );
+        output.textures_delta.clear();
+        output
+    };
+    for label in ["Grid", "Rule of thirds", "Architecture"] {
+        let output = draw(vec![]);
+        let pos = text_rect(&output, |s| s == label).expect(label).center();
+        draw(vec![
+            egui::Event::PointerMoved(pos),
+            button(pos, true, egui::PointerButton::Primary),
+        ]);
+        draw(vec![button(pos, false, egui::PointerButton::Primary)]);
+    }
+    assert!(app.framing.show_grid);
+    assert_eq!(app.framing.grid.label(), "Architecture");
+}
+
+#[test]
+fn before_and_after_request_the_same_reconstruction() {
+    let (mut app, ctx, requests) = editor();
+    app.edits.raw.reconstruction_preset = crate::edits::ReconstructionPreset::Quality;
+    app.edits.raw.hot_pixels = true;
+    app.edits.raw.denoise_iso = Some(1600);
+    app.edits.scene.exposure = 1.5;
+    for (i, before) in [false, true, false].into_iter().enumerate() {
+        app.set_compare(before);
+        frame(&mut app, &ctx, i as f64, vec![]);
+        let Work::Render { edits, .. } = requests.try_recv().unwrap() else {
+            panic!("Missing comparison preview");
+        };
+        assert_eq!(edits.raw, app.edits.raw);
+        assert_eq!(edits.scene.exposure, if before { 0. } else { 1.5 });
+    }
+}
+
 #[test]
 fn dragging_crop_edges_is_one_undo_step_and_previews_the_uncropped_canvas() {
     let (mut app, ctx, requests) = editor();
@@ -403,10 +450,12 @@ fn abandoned_lines_and_middle_pan_do_not_apply_corrections() {
 #[test]
 fn camera_header_stays_inside_the_sidebar_and_long_names_wrap() {
     let (mut app, ctx, _) = editor();
-    Arc::get_mut(app.image.as_mut().unwrap())
-        .unwrap()
-        .metadata
-        .model = "FUJIFILM GFX 100S Camera With A Long Model Name".into();
+    let m = &mut Arc::get_mut(app.image.as_mut().unwrap()).unwrap().metadata;
+    m.model = "FUJIFILM GFX 100S Camera With A Long Model Name".into();
+    m.lens_model = Some("GF45mmF2.8 R WR".into());
+    m.aperture = Some(5.6);
+    m.iso = Some(200);
+    app.edits.raw.denoise_iso = Some(1600);
     for time in [0., 1., 2.] {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -420,6 +469,9 @@ fn camera_header_stays_inside_the_sidebar_and_long_names_wrap() {
                 app.canvas(ui);
             },
         );
+        output.textures_delta.clear();
+        assert!(text_rect(&output, |s| s == "GF45mmF2.8 R WR").is_some());
+        assert!(text_rect(&output, |s| s == "f/5.6 · ISO 200").is_some());
         let header = output
             .shapes
             .iter()
@@ -442,7 +494,6 @@ fn camera_header_stays_inside_the_sidebar_and_long_names_wrap() {
             header.2.y > 25.,
             "Long camera name did not wrap: {header:?}"
         );
-        output.textures_delta.clear();
     }
 }
 

@@ -13,9 +13,11 @@ Under **Crop & geometry**, **Straighten & rotate** has a fine ±5° slider and
 buttons handle quarter turns. Viewing a precise automatic estimate preserves its
 full stored precision. The other geometry angle sliders also use 0.1° steps.
 
-**Grid** (`G`) works independently of the active tool. **Guides** selects thirds,
-golden ratio, diagonals, center or architecture grids. The grid follows the crop
-and remains registered while zooming or panning. It is hidden in Before view.
+**Grid** (`G`) works independently of the active tool. Open the grid menu and
+select the current guide name to choose thirds, golden ratio, diagonals, center
+or architecture. **Fine grid** adds square cells anchored to the crop. Zooming
+in halves their spacing in image pixels, down to individual pixels. The grid
+remains registered while panning. It is hidden in Before view.
 Grid visibility and brush size are view settings, without photo history entries.
 
 Under **Light**, **Draw graduated filter** places the existing graduated ND

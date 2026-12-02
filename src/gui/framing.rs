@@ -833,6 +833,7 @@ impl Editor {
                     crop,
                     self.framing.grid,
                     self.framing.fine_grid,
+                    self.fit_scale * self.zoom,
                 );
             }
             if self.tool == Tool::Perspective
@@ -925,6 +926,7 @@ impl Editor {
                 crop,
                 self.framing.grid,
                 self.framing.fine_grid,
+                self.fit_scale * self.zoom,
             );
         }
         painter.rect_stroke(
@@ -1232,7 +1234,11 @@ pub(super) fn resize_crop(
     }
     [x0.max(0.), y0.max(0.), x1 - x0, y1 - y0]
 }
-fn draw_grid(painter: egui::Painter, rect: Rect, grid: Grid, fine: bool) {
+fn draw_grid(painter: egui::Painter, rect: Rect, grid: Grid, fine: bool, points_per_pixel: f32) {
+    let visible = rect.intersect(painter.clip_rect());
+    if !visible.is_positive() {
+        return;
+    }
     let stroke = egui::Stroke::new(1., Color32::from_white_alpha(110));
     let fractions: &[f32] = match grid {
         Grid::None | Grid::Diagonals => &[],
@@ -1241,33 +1247,34 @@ fn draw_grid(painter: egui::Painter, rect: Rect, grid: Grid, fine: bool) {
         Grid::Center => &[0.5],
         Grid::Architecture => &[1. / 6., 2. / 6., 0.5, 4. / 6., 5. / 6.],
     };
-    let draw_pair = |t: f32, stroke| {
-        painter.line_segment(
-            [
-                Pos2::new(rect.left() + t * rect.width(), rect.top()),
-                Pos2::new(rect.left() + t * rect.width(), rect.bottom()),
-            ],
-            stroke,
-        );
-        painter.line_segment(
-            [
-                Pos2::new(rect.left(), rect.top() + t * rect.height()),
-                Pos2::new(rect.right(), rect.top() + t * rect.height()),
-            ],
-            stroke,
-        );
-    };
-    if fine {
+    // Halving the pitch adds lines between existing ones. Stop at one output pixel.
+    let mut pitch = points_per_pixel;
+    if fine && pitch.is_finite() && pitch > 0. {
+        while pitch < 12. {
+            pitch *= 2.;
+        }
         let minor = egui::Stroke::new(1., Color32::from_white_alpha(55));
-        for division in 1..12 {
-            let t = division as f32 / 12.;
-            if fractions.iter().all(|main| (main - t).abs() > 1e-5) {
-                draw_pair(t, minor);
+        for axis in 0..2 {
+            let origin = rect.min[axis];
+            let length = rect.size()[axis];
+            let first = ((visible.min[axis] - origin) / pitch).ceil() as i64;
+            let last = ((visible.max[axis] - origin) / pitch).floor() as i64;
+            for index in first.max(1)..=last {
+                let offset = index as f32 * pitch;
+                if offset >= length || fractions.iter().any(|t| (t * length - offset).abs() < 1.) {
+                    continue;
+                }
+                if axis == 0 {
+                    painter.vline(origin + offset, visible.y_range(), minor);
+                } else {
+                    painter.hline(visible.x_range(), origin + offset, minor);
+                }
             }
         }
     }
     for &t in fractions {
-        draw_pair(t, stroke);
+        painter.vline(rect.left() + t * rect.width(), visible.y_range(), stroke);
+        painter.hline(visible.x_range(), rect.top() + t * rect.height(), stroke);
     }
     if grid == Grid::Diagonals {
         painter.line_segment([rect.left_top(), rect.right_bottom()], stroke);
@@ -1298,30 +1305,49 @@ mod tests {
     }
 
     #[test]
-    fn fine_grid_overlays_thirds_with_distinct_weights_and_no_duplicate_lines() {
+    fn fine_grid_subdivides_in_image_pixels_and_only_paints_visible_minor_lines() {
         let ctx = egui::Context::default();
-        let rect = Rect::from_min_size(Pos2::new(10., 10.), Vec2::new(240., 120.));
-        let line_counts = |fine| {
+        let origin = Pos2::new(10., 10.);
+        let visible = Rect::from_min_size(origin, Vec2::new(768., 384.));
+        let lines = |fine, scale, pan| {
+            let crop = Rect::from_min_size(origin - pan, visible.size() * scale);
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                draw_grid(ui.painter().clone(), rect, Grid::Thirds, fine);
+                draw_grid(
+                    ui.painter().with_clip_rect(visible),
+                    crop,
+                    Grid::Thirds,
+                    fine,
+                    scale,
+                );
             });
             output.textures_delta.clear();
             let mut main = 0;
-            let mut minor = 0;
+            let mut vertical = Vec::new();
             for shape in output.shapes {
-                if let egui::Shape::LineSegment { points, stroke } = shape.shape
-                    && points.iter().all(|p| rect.contains(*p))
-                {
+                if let egui::Shape::LineSegment { points, stroke } = shape.shape {
                     match stroke.color.a() {
                         110 => main += 1,
-                        55 => minor += 1,
+                        55 => {
+                            assert!(points.iter().all(|p| visible.contains(*p)));
+                            if points[0].x == points[1].x {
+                                vertical.push((points[0].x - crop.left()) / scale);
+                            }
+                        }
                         _ => {}
                     }
                 }
             }
-            (main, minor)
+            (main, vertical)
         };
-        assert_eq!(line_counts(false), (4, 0));
-        assert_eq!(line_counts(true), (4, 18));
+        assert_eq!(lines(false, 1., Vec2::ZERO), (4, vec![]));
+        let (main, fit) = lines(true, 1., Vec2::ZERO);
+        assert_eq!(main, 4);
+        assert_eq!(fit.len(), 45);
+        assert_eq!(&fit[..2], &[16., 32.]);
+        assert!(!fit.contains(&256.) && !fit.contains(&512.)); // Thirds draw once.
+        let (_, zoomed) = lines(true, 2., Vec2::new(21., 0.));
+        assert_eq!(&zoomed[..3], &[16., 24., 32.]); // Still anchored after panning.
+        let (_, pixels) = lines(true, 32., Vec2::ZERO);
+        assert_eq!(&pixels[..2], &[1., 2.]);
     }
 }

@@ -341,7 +341,6 @@ pub(crate) fn reconstruct_with_progress(
         .update(&profile)
         .update(&serde_json::to_vec(&params)?)
         .update_rayon(bytemuck::cast_slice(&source.data));
-    progress([0, 0]);
     let key = hash.finalize().to_hex();
     let entry = root.join(format!("{key}.rgb"));
     let data = if let Some(data) = cached(&entry, size) {
@@ -354,6 +353,7 @@ pub(crate) fn reconstruct_with_progress(
         if let Some(data) = cached(&entry, size) {
             data
         } else {
+            progress([0, 0]);
             let job = tempfile::Builder::new().prefix("job-").tempdir_in(&root)?;
             let _lease = lock_file(&job.path().join("live.lock"))?;
             // Closing this socket returns the worker's memory reservation after

@@ -166,6 +166,49 @@ fn detail_sliders(ui: &mut egui::Ui, detail: &mut DetailEdits) {
     }
 }
 
+fn shutter_speed(seconds: f64) -> String {
+    let reciprocal = seconds.recip();
+    if reciprocal >= 2. && (reciprocal - reciprocal.round()).abs() <= reciprocal * 0.005 {
+        format!("1/{reciprocal:.0} s")
+    } else {
+        format!(
+            "{} s",
+            egui::emath::format_with_decimals_in_range(seconds, 0..=3)
+        )
+    }
+}
+
+fn file_information(ui: &mut egui::Ui, m: &crate::input::Metadata) {
+    ui.add(egui::Label::new(egui::RichText::new(&m.model).heading().strong()).wrap())
+        .on_hover_text(&m.model);
+    let detail = |s: &str| egui::RichText::new(s).small().color(Color32::GRAY);
+    ui.label(detail(&format!(
+        "{} × {} · {:.1} MP",
+        m.width,
+        m.height,
+        m.width as f64 * m.height as f64 / 1e6
+    )));
+    if let Some(name) = m.capture.lens_model().or(m.lens_model.as_deref()) {
+        ui.add(egui::Label::new(detail(name)).wrap());
+    }
+    let mut exposure = Vec::new();
+    if let Some(f) = m.capture.f_number().or_else(|| m.aperture.map(f64::from)) {
+        exposure.push(format!(
+            "f/{}",
+            egui::emath::format_with_decimals_in_range(f, 0..=2)
+        ));
+    }
+    if let Some(seconds) = m.capture.exposure_seconds() {
+        exposure.push(shutter_speed(seconds));
+    }
+    if let Some(iso) = m.iso.or_else(|| m.capture.iso()) {
+        exposure.push(format!("ISO {iso}"));
+    }
+    if !exposure.is_empty() {
+        ui.label(detail(&exposure.join(" · ")));
+    }
+}
+
 impl Editor {
     fn ai_fills_stale(&mut self) -> bool {
         if self.edits.display.synthesis.is_empty() {
@@ -204,25 +247,7 @@ impl Editor {
             .show(ui, |ui| {
                 ui.add_space(4.);
                 if let Some(image) = &self.image {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&image.metadata.model)
-                                .heading()
-                                .strong(),
-                        )
-                        .wrap(),
-                    )
-                    .on_hover_text(&image.metadata.model);
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} × {} · {:.1} MP",
-                            image.metadata.width,
-                            image.metadata.height,
-                            image.metadata.width as f64 * image.metadata.height as f64 / 1e6
-                        ))
-                        .small()
-                        .color(Color32::GRAY),
-                    );
+                    file_information(ui, &image.metadata);
                 } else {
                     ui.label(egui::RichText::new("Develop").heading().strong());
                 }

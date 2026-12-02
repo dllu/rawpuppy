@@ -558,10 +558,10 @@ impl SensorImage {
                 .for_each(|v| *v = color::srgb_decode(*v));
         }
         let metadata = Metadata {
-            capture,
             iso: None,
             make: String::new(),
-            model: "RGB image".into(),
+            model: capture.camera_model().unwrap_or("RGB image").into(),
+            capture,
             sensor_width: width,
             sensor_height: height,
             width,
@@ -720,7 +720,12 @@ impl SensorImage {
         }
         let mut image = Self::from_rgb(width, height, data)?;
         image.metadata.capture = crate::metadata::Capture::from_tiff(std::fs::File::open(path)?)?;
-        image.metadata.model = "TIFF image".into();
+        image.metadata.model = image
+            .metadata
+            .capture
+            .camera_model()
+            .unwrap_or("TIFF image")
+            .into();
         image.metadata.bits = bits as usize;
         image.orientation = orientation;
         if orientation.to_flips().0 {

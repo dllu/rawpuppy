@@ -437,6 +437,13 @@ impl Editor {
                     }
                     let edits = if self.compare {
                         Edits {
+                            // Compare tones using the same prepared sensor pixels.
+                            raw: crate::edits::RawEdits {
+                                reconstruction_preset: self.edits.raw.reconstruction_preset,
+                                denoise_iso: self.edits.raw.denoise_iso,
+                                hot_pixels: self.edits.raw.hot_pixels,
+                                ..Default::default()
+                            },
                             geometry: self.edits.geometry.clone(),
                             lens: self.edits.lens.clone(),
                             ..Edits::default()

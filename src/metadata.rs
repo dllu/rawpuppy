@@ -1,6 +1,7 @@
 //! Photographic EXIF directories, independent of source raster layout and byte order.
 use anyhow::{Result, ensure};
 use rawler::formats::tiff::{IFD, Value};
+use rawler::tags::ExifTag;
 use std::{
     borrow::Cow,
     collections::BTreeMap,
@@ -90,6 +91,17 @@ fn fields(ifd: &IFD, keep: impl Fn(u16) -> bool) -> Fields {
 }
 fn put<T: TiffValue>(fields: &mut Fields, tag: u16, value: T) {
     fields.insert(tag, Arc::new(ValueBuffer::from_value(&value)));
+}
+fn ascii(fields: &Fields, tag: ExifTag) -> Option<&str> {
+    let value = fields.get(&(tag as u16))?;
+    if value.data_type() != Type::ASCII {
+        return None;
+    }
+    let text = std::str::from_utf8(value.as_bytes())
+        .ok()?
+        .trim_end_matches('\0')
+        .trim();
+    (!text.is_empty()).then_some(text)
 }
 fn write_fields<W: Write + Seek, K: TiffKind>(
     out: &mut DirectoryEncoder<'_, W, K>,
@@ -235,13 +247,42 @@ impl Capture {
         }
         Ok(capture)
     }
+    pub(crate) fn camera_model(&self) -> Option<&str> {
+        ascii(&self.root, ExifTag::Model)
+    }
     pub(crate) fn lens_model(&self) -> Option<&str> {
-        let value = self.exif.get(&(rawler::tags::ExifTag::LensModel as u16))?;
-        let text = std::str::from_utf8(value.as_bytes())
-            .ok()?
-            .trim_end_matches('\0')
-            .trim();
-        (!text.is_empty()).then_some(text)
+        ascii(&self.exif, ExifTag::LensModel)
+    }
+    fn positive_rational(&self, tag: ExifTag) -> Option<f64> {
+        let value = self.exif.get(&(tag as u16))?;
+        if value.data_type() != Type::RATIONAL || value.count() != 1 {
+            return None;
+        }
+        let (n, d) = value.as_bytes().split_at(4);
+        let n = u32::from_ne_bytes(n.try_into().ok()?);
+        let d = u32::from_ne_bytes(d.try_into().ok()?);
+        (n > 0 && d > 0).then(|| f64::from(n) / f64::from(d))
+    }
+    pub(crate) fn f_number(&self) -> Option<f64> {
+        self.positive_rational(ExifTag::FNumber)
+    }
+    pub(crate) fn exposure_seconds(&self) -> Option<f64> {
+        self.positive_rational(ExifTag::ExposureTime)
+    }
+    pub(crate) fn iso(&self) -> Option<u32> {
+        let unsigned = |tag: ExifTag| {
+            let value = self.exif.get(&(tag as u16))?;
+            let bytes = value.as_bytes();
+            let n = match value.data_type() {
+                Type::SHORT => u32::from(u16::from_ne_bytes(bytes.get(..2)?.try_into().ok()?)),
+                Type::LONG => u32::from_ne_bytes(bytes.get(..4)?.try_into().ok()?),
+                _ => return None,
+            };
+            (n > 0).then_some(n)
+        };
+        unsigned(ExifTag::ISOSpeed)
+            .or_else(|| unsigned(ExifTag::ISOSpeedRatings).filter(|&n| n != u32::from(u16::MAX)))
+            .or_else(|| unsigned(ExifTag::RecommendedExposureIndex))
     }
     pub(crate) fn byte_len(&self) -> usize {
         [&self.root, &self.exif, &self.gps, &self.interop]
@@ -435,7 +476,29 @@ mod tests {
             // Opening an exported photograph must preserve metadata on the next export.
             let reopened = crate::input::SensorImage::open(&path).unwrap();
             compare_capture(&source, &reopened.metadata.capture);
+            let m = &reopened.metadata;
+            assert_eq!(m.model, "Portrait camera");
+            assert_eq!(m.capture.lens_model(), Some("Example 20mm lens"));
+            assert_eq!(m.capture.exposure_seconds(), Some(7.5));
+            assert_eq!(m.capture.f_number(), Some(5.6));
+            assert_eq!(m.capture.iso(), Some(100));
         }
+    }
+
+    #[test]
+    fn unavailable_capture_values_are_omitted_and_extended_iso_is_supported() {
+        let mut capture = Capture::default();
+        put(
+            &mut capture.exif,
+            ExifTag::ExposureTime as u16,
+            tiff::encoder::Rational { n: 1, d: 0 },
+        );
+        put(&mut capture.exif, ExifTag::ISOSpeedRatings as u16, u16::MAX);
+        assert_eq!(capture.exposure_seconds(), None);
+        assert_eq!(capture.f_number(), None);
+        assert_eq!(capture.iso(), None);
+        put(&mut capture.exif, ExifTag::ISOSpeed as u16, 102400u32);
+        assert_eq!(capture.iso(), Some(102400));
     }
     #[test]
     fn embedded_jpeg_capture_follows_gps_links_as_well_as_the_exif_directory() {
