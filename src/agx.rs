@@ -91,11 +91,15 @@ pub(crate) fn rec2020_in_gamut(rgb: [f32; 3]) -> [f32; 3] {
     let mut v = color::apply(TO_REC2020, rgb);
     let min = v.into_iter().fold(f32::INFINITY, f32::min);
     if min < 0. {
-        // Move to the Rec.2020 gamut boundary along the neutral axis, retaining Y.
-        let y = 0.2627002 * v[0] + 0.67799807 * v[1] + 0.05930172 * v[2];
-        v = if y > 0. {
-            let t = y / (y - min);
-            v.map(|c| y + t * (c - y))
+        // Camera matrices can give a saturated light negative luminance. Mix
+        // toward neutral at its peak until the lowest channel reaches zero.
+        let peak = v.into_iter().fold(f32::NEG_INFINITY, f32::max);
+        v = if peak > 0. {
+            // Normalize first so even opposite-sign HDR extremes have a finite span.
+            let magnitude = peak.max(-min);
+            let low = min / magnitude;
+            let span = peak / magnitude - low;
+            v.map(|c| ((c / magnitude - low) / span) * peak)
         } else {
             [0.; 3]
         };

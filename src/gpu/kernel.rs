@@ -291,12 +291,14 @@ fn rec2020_in_gamut(rgb: Pixel, p: &Array<f32>) -> Pixel {
     let mut b = p[55] * rgb.r + p[56] * rgb.g + p[57] * rgb.b;
     let min = f32::min(r, f32::min(g, b));
     if min < 0. {
-        let y = 0.2627002 * r + 0.67799807 * g + 0.05930172 * b;
-        if y > 0. {
-            let t = y / (y - min);
-            r = y + t * (r - y);
-            g = y + t * (g - y);
-            b = y + t * (b - y);
+        let peak = f32::max(r, f32::max(g, b));
+        if peak > 0. {
+            let magnitude = f32::max(peak, -min);
+            let low = min / magnitude;
+            let span = peak / magnitude - low;
+            r = ((r / magnitude - low) / span) * peak;
+            g = ((g / magnitude - low) / span) * peak;
+            b = ((b / magnitude - low) / span) * peak;
         } else {
             r = 0.;
             g = 0.;

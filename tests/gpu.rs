@@ -544,7 +544,13 @@ fn check_backend(backend: Backend, memory: CudaMemoryMode) {
                 .flat_map(|i| {
                     let x = (i % width) as f32 / width as f32;
                     let y = (i / width) as f32 / height as f32;
-                    [x * 0.6 + 0.01, y * 0.8 + 0.02, (x + y) * 0.5 + 0.03]
+                    // Include a saturated blue with negative calibrated luminance.
+                    let blue = (x + y - 1.25).max(0.);
+                    [
+                        x * 0.6 + 0.01,
+                        y * 0.8 + 0.02 - 4. * blue,
+                        (x + y) * 0.5 + 12. * blue + 0.03,
+                    ]
                 })
                 .collect();
             let mut image = SensorImage::from_rgb(width, height, data).unwrap();

@@ -431,6 +431,31 @@ fn photographic_agx_preserves_gray_and_matches_independent_oracle_samples() {
 }
 
 #[test]
+fn agx_keeps_saturated_blue_lights_bright_across_zero_luminance() {
+    // Calibrated scene-linear samples from the rim and core of a DSCF3929 bulb.
+    let rim = [-0.0081, -0.27357, 2.73671];
+    let core = [-0.44239, -1.50531, 10.77875];
+    assert!(color::luminance(rim) > 0. && color::luminance(core) < 0.);
+    let mut edits = Edits::default();
+    for black_ev in [edits.tone.agx.black_ev, -6.14616] {
+        edits.tone.agx.black_ev = black_ev;
+        let render = |rgb: [f32; 3]| {
+            let image = SensorImage::from_rgb(1, 1, rgb.to_vec()).unwrap();
+            Pipeline::compile(&image, &edits).unwrap().sample([0.5; 2])
+        };
+        for rgb in [rim, core] {
+            let [r, g, b, a] = render(rgb);
+            assert!(
+                b > 0.8 && b > r && b > g,
+                "{rgb:?} rendered as {r}, {g}, {b}"
+            );
+            assert_eq!(a, 1.);
+        }
+        assert_eq!(render([-0.1, -0.2, -0.3]), render([0.; 3]));
+    }
+}
+
+#[test]
 fn highlight_purity_recovers_chromatic_lights_and_leaves_neutrals_and_shadows_alone() {
     for custom in [false, true] {
         let mut edits = Edits::default();

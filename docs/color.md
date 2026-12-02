@@ -50,8 +50,10 @@ vertices define each tetrahedral interpolation. The GPU retains its lattice
 between edits, and applies formation in the existing composed output kernel.
 Observations are stored in linear Rec.2020, then expressed in the working basis;
 wide-gamut coordinates remain available for output-space conversion. Inputs
-outside Rec.2020 move toward the neutral axis while preserving luminance, a
-deliberate difference from the oracle's handling of extreme out-of-gamut data.
+outside Rec.2020 move toward neutral at their strongest positive channel value
+until the lowest channel reaches zero. This preserves the peak and the relative
+spacing of the channels, even when a saturated light has negative computed
+luminance after camera calibration. Inputs with no positive channel map to black.
 
 The historical `agx` recipe value retains the earlier polynomial exactly. The
 editor identifies that legacy mode; selecting AgX changes to `agx_sdr_v1` and
