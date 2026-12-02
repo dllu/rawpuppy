@@ -179,6 +179,7 @@ fn camera_framing_protects_every_channel_with_or_without_distortion() {
             vignette: false,
             chromatic_aberration: true,
             auto_frame: true,
+            ..LensEdits::default()
         };
         let mut map = Geometry::compile(&Edits::default().geometry, 4001, 3001).unwrap();
         map.lens = Correction::compile(Some(&profile), &edits, 4001, 3001).unwrap();
@@ -232,4 +233,67 @@ fn invalid_and_missing_ca_curves_fail_before_rendering() {
     profile.red_ca = None;
     assert!(Correction::compile(Some(&profile), &edits, 100, 100).is_err());
     assert!(!profile.has_chromatic_aberration());
+}
+
+#[test]
+fn auto_fills_only_missing_components_and_round_trips_overrides() {
+    use rawpuppy::lens::{LensPolynomials, LensfunProfile};
+    let mut image = SensorImage::from_rgb(20, 20, vec![0.2; 1200]).unwrap();
+    let mut mixed = profile(20, 20, -10.);
+    mixed.vignette = None;
+    mixed.lensfun = Some(LensfunProfile {
+        maker: "test".into(),
+        model: "test".into(),
+        coefficients: LensPolynomials {
+            distortion: Some([0.05, 0.02, -0.01, 0.01]),
+            tca: Some([[1.01, 0.01, 0.02], [0.99, 0.02, -0.01]]),
+            vignette: Some([-0.5, 0.1, -0.04]),
+        },
+    });
+    image.metadata.lens_profile = Some(mixed.clone());
+    let mut e = Edits::for_image(&image);
+    assert_eq!(e.lens.mode, LensMode::Auto);
+    assert!(e.lens.distortion && e.lens.vignette && e.lens.chromatic_aberration);
+    e.lens.auto_frame = false;
+    let compile = |e: &Edits| Correction::compile(Some(&mixed), &e.lens, 20, 20).unwrap();
+    let transform = compile(&e);
+    let r = 0.75;
+    let r2 = r * r;
+    let g = transform.lookup(r2, 0);
+    assert!((g - 0.9).abs() < 1e-6);
+    let src = r * g;
+    let expected = g * (1.01 + 0.01 * src + 0.02 * src * src);
+    assert!((transform.lookup(r2, 2) - expected).abs() < 1e-6);
+    e.lens.mode = LensMode::Lensfun;
+    assert!(compile(&e).lookup(r2, 0) > 1.);
+    e.lens.overrides.vignette = Some([-0.15, 0.2, 0.01]);
+    e.lens.overrides.distortion = Some([0.; 4]);
+    e.lens.chromatic_aberration = false;
+    let saved = serde_json::to_string(&e).unwrap();
+    let loaded: Edits = serde_json::from_str(&saved).unwrap();
+    let custom = compile(&loaded);
+    assert_eq!(custom.lookup(r2, 0), 1.);
+    assert_eq!(custom.lookup(r2, 2), 1.);
+    assert!(
+        (custom.lookup(r2, 1) - 1. / (1. + r2 * (-0.15 + r2 * (0.2 + 0.01 * r2)))).abs() < 1e-6
+    );
+    e.lens.mode = LensMode::EmbeddedV1;
+    assert!(Correction::compile(Some(&mixed), &e.lens, 20, 20).is_err());
+    e.lens.vignette = false;
+    assert!((compile(&e).lookup(r2, 0) - 0.9).abs() < 1e-6);
+}
+
+#[test]
+fn manual_coefficients_work_without_any_camera_profile() {
+    let mut edits = LensProfile::default().defaults(LensMode::Manual);
+    edits.auto_frame = false;
+    edits.overrides.distortion = Some([0., 0., 0.1, -0.04]);
+    edits.overrides.tca = Some([[1., 0., 0.02], [1., -0.01, 0.]]);
+    edits.overrides.vignette = Some([0., 0., -0.3]);
+    let lut = Correction::compile(None, &edits, 600, 400).unwrap();
+    assert!((lut.lookup(1., 0) - 1.06).abs() < 1e-6);
+    assert!((lut.lookup(1., 2) - 1.06 * (1. + 0.02 * 1.06 * 1.06)).abs() < 1e-6);
+    assert!((lut.lookup(0.5, 1) - 1. / (1. - 0.3 * 0.5_f32.powi(3))).abs() < 1e-6);
+    edits.overrides.vignette = Some([0., 0., -1.2]);
+    assert!(Correction::compile(None, &edits, 600, 400).is_err());
 }

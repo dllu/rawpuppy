@@ -359,7 +359,11 @@ impl ShaderArguments {
         assert_eq!(params.len(), 67);
         params.extend([
             (g.lens.distortion || g.lens.chromatic_aberration) as u8 as f32,
-            g.lens.vignette as u8 as f32,
+            if g.lens.channel_vignette {
+                2.
+            } else {
+                g.lens.vignette as u8 as f32
+            },
             g.lens.chromatic_aberration as u8 as f32,
         ]);
         params.extend(image.metadata.as_shot);

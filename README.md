@@ -97,8 +97,9 @@ can be selected in the editor or passed with `edit --display-profile monitor.icc
 Automatic display selection and platform policies are described in [display color](docs/display-color.md).
 `edit photo.exr --hdr` requests native HDR preview with automatic SDR fallback;
 see [HDR presentation](docs/hdr-presentation.md) for signal and platform limits.
-New RAF documents use available camera distortion, vignetting and CA corrections; existing
-recipes retain their saved behavior. See [lens correction](docs/lens-correction.md).
+New RAW documents use embedded distortion, CA and vignetting corrections, with
+Lensfun fallback for each missing component. Profile selection, manual coefficients
+and redistribution terms are covered in [lens correction](docs/lens-correction.md).
 **Crop & geometry** offers automatic perspective correction, editable guides (`P`),
 and draggable crop edges (`C`). Crop fits the corrected image and allows a small
 margin for later fills. The automatic crop can fit the largest gap-free area or

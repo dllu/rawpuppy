@@ -583,12 +583,27 @@ fn check_backend(backend: Backend, memory: CudaMemoryMode) {
                         radius_pixels,
                         knots: vec![[0.4, -0.015], [1.1, 0.025]],
                     }),
+                    ..Default::default()
                 });
                 if orientation % 4 == 0 {
                     let profile = image.metadata.lens_profile.as_mut().unwrap();
                     profile.distortion = None;
                     profile.vignette = None;
                 }
+            }
+            if orientation == 3 {
+                image.metadata.lens_profile = Some(rawpuppy::lens::LensProfile {
+                    lensfun: Some(rawpuppy::lens::LensfunProfile {
+                        maker: "test".into(),
+                        model: "test".into(),
+                        coefficients: rawpuppy::lens::LensPolynomials {
+                            distortion: Some([0.03, -0.08, 0.04, -0.01]),
+                            tca: Some([[1.01, 0.02, -0.01], [0.99, -0.01, 0.03]]),
+                            vignette: Some([-0.8, 0.4, -0.1]),
+                        },
+                    }),
+                    ..Default::default()
+                });
             }
             let image = Arc::new(image);
             let original = image.data.clone();

@@ -199,7 +199,7 @@ impl Geometry {
         edge.map(|v| 0.5 + (v - 0.5) * low)
     }
 
-    fn radius2(&self, point: [f32; 2]) -> f32 {
+    pub(crate) fn radius2(&self, point: [f32; 2]) -> f32 {
         let x = point[0] - 0.5;
         let y = (point[1] - 0.5) * self.aspect;
         4. * (x * x + y * y) / (1. + self.aspect * self.aspect)

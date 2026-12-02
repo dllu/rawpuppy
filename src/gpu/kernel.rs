@@ -198,6 +198,13 @@ fn lens_value(p: &Array<f32>, radius2: f32, component: usize) -> f32 {
 }
 
 #[cube]
+fn lens_radius2(p: &Array<f32>, u: f32, v: f32) -> f32 {
+    let x = u - 0.5;
+    let y = (v - 0.5) * p[22];
+    4. * (x * x + y * y) / (1. + p[22] * p[22])
+}
+
+#[cube]
 fn geometry(p: &Array<f32>, u: f32, v: f32, channel: u32) -> Pixel {
     let cx = p[18] + u * p[20];
     let cy = p[19] + v * p[21];
@@ -210,8 +217,7 @@ fn geometry(p: &Array<f32>, u: f32, v: f32, channel: u32) -> Pixel {
         let px = a / z;
         let py = b / z;
         let x = px - 0.5;
-        let y = (py - 0.5) * p[22];
-        let r2 = 4. * (x * x + y * y) / (1. + p[22] * p[22]);
+        let r2 = lens_radius2(p, px, py);
         let mut ca = 0.;
         if channel == 0 {
             ca = p[25];
@@ -567,16 +573,18 @@ fn base(
         zero()
     } else {
         let mut rgb = sensor(input, d, map.r, map.g);
+        let mut red_point = map;
+        let mut blue_point = map;
 
         if p[25] != 0. || p[69] != 0. {
-            let point = geometry(p, u, v, 0);
-            let red = sensor(input, d, point.r, point.g);
+            red_point = geometry(p, u, v, 0);
+            let red = sensor(input, d, red_point.r, red_point.g);
             rgb.a *= red.a;
             rgb.r = red.r;
         }
         if p[26] != 0. || p[69] != 0. {
-            let point = geometry(p, u, v, 2);
-            let blue = sensor(input, d, point.r, point.g);
+            blue_point = geometry(p, u, v, 2);
+            let blue = sensor(input, d, blue_point.r, blue_point.g);
             rgb.a *= blue.a;
             rgb.b = blue.b;
         }
@@ -587,23 +595,23 @@ fn base(
             if d[21] != 0 && d[22] != 0 && f32::max(rgb.r, f32::max(rgb.g, rgb.b)) >= 0.98 {
                 let mut mask = clipping_sensor(input, d, map.r, map.g);
                 if p[25] != 0. || p[69] != 0. {
-                    let point = geometry(p, u, v, 0);
-                    mask.r = clipping_sensor(input, d, point.r, point.g).r;
+                    mask.r = clipping_sensor(input, d, red_point.r, red_point.g).r;
                 }
                 if p[26] != 0. || p[69] != 0. {
-                    let point = geometry(p, u, v, 2);
-                    mask.b = clipping_sensor(input, d, point.r, point.g).b;
+                    mask.b = clipping_sensor(input, d, blue_point.r, blue_point.g).b;
                 }
                 rgb = recover_highlights(rgb, mask, p);
             }
-            let x = map.r - 0.5;
-            let y = (map.g - 0.5) * p[22];
-            let r2 = 4. * (x * x + y * y) / (1. + p[22] * p[22]);
+            let r2 = lens_radius2(p, map.r, map.g);
             let dist = (u - p[33]) * p[31] + (v - p[34]) * p[32];
             let t = bounded(0.5 + dist / p[35], 0., 1.);
             let t = t * t * (3. - 2. * t);
             let mut camera_gain = 1.;
-            if p[68] != 0. {
+            if p[68] == 2. && (p[69] != 0. || p[25] != 0. || p[26] != 0.) {
+                rgb.r *= lens_value(p, lens_radius2(p, red_point.r, red_point.g), 1);
+                rgb.g *= lens_value(p, r2, 1);
+                rgb.b *= lens_value(p, lens_radius2(p, blue_point.r, blue_point.g), 1);
+            } else if p[68] != 0. {
                 camera_gain = lens_value(p, r2, 1);
             }
             let gain = ((p[27] + p[28] * r2 + p[29] * r2 * r2 + p[30] * t)

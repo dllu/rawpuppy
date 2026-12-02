@@ -76,6 +76,8 @@ enum Command {
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         denoise_iso: Option<u32>,
     },
+    /// Print the notices and licenses for the bundled Lensfun library and database.
+    LensfunLicenses,
     /// Print a default JSON recipe for scripting.
     Recipe,
     /// Download and verify the recent Moebius scene inpainting checkpoint and VAE.
@@ -130,6 +132,18 @@ fn main() -> Result<()> {
             display_profile,
             hdr,
         } => rawpuppy::gui::run(input, display_profile, cli.backend, hdr)?,
+        Command::LensfunLicenses => print!(
+            "{}",
+            concat!(
+                include_str!("../docs/licenses/lensfun/NOTICE"),
+                "\n",
+                include_str!("../docs/licenses/lensfun/LICENSE-LGPL-3.0"),
+                "\n",
+                include_str!("../docs/licenses/lensfun/LICENSE-GPL-3.0"),
+                "\n",
+                include_str!("../docs/licenses/lensfun/COPYING.CC_BY-SA_3.0"),
+            )
+        ),
         Command::Inspect { input } => {
             let start = Instant::now();
             let image = std::sync::Arc::new(SensorImage::open(&input)?);

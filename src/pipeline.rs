@@ -108,7 +108,9 @@ impl<'a> Pipeline<'a> {
         let mut rgb = self.source.sample(p, &self.edits.raw)?;
         let recovering = self.edits.raw.recover_highlights && self.source.raw_integer;
         let mut positions = [p; 3];
-        if self.geometry.ca != [0.; 2] || self.geometry.lens.chromatic_aberration {
+        let displaced_channels =
+            self.geometry.ca != [0.; 2] || self.geometry.lens.chromatic_aberration;
+        if displaced_channels {
             for channel in [0, 2] {
                 let p = self.geometry.map(uv, channel)?;
                 let sample = self.source.sample(p, &self.edits.raw)?;
@@ -123,16 +125,19 @@ impl<'a> Pipeline<'a> {
             });
             rgb = crate::highlights::recover(rgb, clipping, self.source.metadata.as_shot);
         }
-        let x = p[0] - 0.5;
-        let y = (p[1] - 0.5) * self.geometry.aspect;
-        let r2 = 4. * (x * x + y * y) / (1. + self.geometry.aspect * self.geometry.aspect);
+        let r2 = self.geometry.radius2(p);
         let scene = &self.edits.scene;
         let grad = &scene.graduated;
         let dist = (uv[0] - grad.center[0]) * self.gradient[0]
             + (uv[1] - grad.center[1]) * self.gradient[1];
         let transition = (0.5 + dist / grad.width).clamp(0., 1.);
         let transition = transition * transition * (3. - 2. * transition);
-        let camera_gain = if self.geometry.lens.vignette {
+        let camera_gain = if self.geometry.lens.channel_vignette && displaced_channels {
+            for (value, point) in rgb.iter_mut().zip(positions) {
+                *value *= self.geometry.lens.lookup(self.geometry.radius2(point), 1);
+            }
+            1.
+        } else if self.geometry.lens.vignette {
             self.geometry.lens.lookup(r2, 1)
         } else {
             1.

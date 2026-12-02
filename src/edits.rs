@@ -81,6 +81,9 @@ pub enum LensMode {
     #[default]
     Off,
     EmbeddedV1,
+    Auto,
+    Lensfun,
+    Manual,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -94,6 +97,8 @@ pub struct LensEdits {
     pub chromatic_aberration: bool,
     /// Preserve the largest rectangular field without camera-induced gaps.
     pub auto_frame: bool,
+    #[serde(skip_serializing_if = "crate::lens::LensPolynomials::is_empty")]
+    pub overrides: crate::lens::LensPolynomials,
 }
 impl Default for LensEdits {
     fn default() -> Self {
@@ -103,6 +108,7 @@ impl Default for LensEdits {
             vignette: true,
             chromatic_aberration: false,
             auto_frame: true,
+            overrides: Default::default(),
         }
     }
 }
@@ -369,18 +375,8 @@ impl Edits {
             out.scene.illuminant = crate::calibration::Illuminant::Camera;
         }
         out.raw.recover_highlights = image.raw_integer;
-        if let Some(profile) = &image.metadata.lens_profile
-            && (profile.distortion.is_some()
-                || profile.vignette.is_some()
-                || profile.has_chromatic_aberration())
-        {
-            out.lens = LensEdits {
-                mode: LensMode::EmbeddedV1,
-                distortion: profile.distortion.is_some(),
-                vignette: profile.vignette.is_some(),
-                chromatic_aberration: profile.has_chromatic_aberration(),
-                auto_frame: true,
-            };
+        if let Some(profile) = &image.metadata.lens_profile {
+            out.lens = profile.defaults(LensMode::Auto);
         }
         if let Some(equivalent) = image.metadata.focal_length_35mm {
             let frame_scale = crate::lens::Correction::compile(

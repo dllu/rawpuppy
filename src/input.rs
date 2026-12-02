@@ -234,9 +234,9 @@ impl SensorImage {
             if let Some(orientation) = metadata.as_ref().and_then(|m| m.exif.orientation) {
                 raw.orientation = Orientation::from_u16(orientation);
             }
-            Ok((raw, metadata))
+            Ok((raw, metadata, decoder.format_hint()))
         });
-        let (raw, raw_metadata) = match decoded {
+        let (raw, raw_metadata, format) = match decoded {
             Ok(decoded) => decoded,
             Err(_) if matches!(ext.as_str(), "tif" | "tiff") => return Self::open_rgb(path),
             Err(e) => return Err(e).with_context(|| format!("Decoding {}", path.display())),
@@ -426,14 +426,23 @@ impl SensorImage {
                     .collect_into_vec(&mut data);
             }
         }
-        let (lens_profile, lens_profile_error) = match crate::lens::read_raf(&source) {
-            Ok(profile) => (profile, None),
-            Err(error) => (None, Some(format!("{error:#}"))),
-        };
+        let mut lens_warnings = Vec::new();
+        use rawler::decoders::FormatHint;
+        let lens_profile = match format {
+            FormatHint::ARW if cfa.is_some() => {
+                crate::lens::sony::read(&source, width, height, &mut lens_warnings)
+            }
+            FormatHint::RAF => crate::lens::read_raf_parts(&source, &mut lens_warnings),
+            _ => Ok(None),
+        }
+        .unwrap_or_else(|e| {
+            lens_warnings.push(format!("{e:#}"));
+            None
+        });
         let positive = |v: rawler::formats::tiff::Rational| {
             (v.n > 0 && v.d > 0).then(|| v.n as f32 / v.d as f32)
         };
-        let metadata = Metadata {
+        let mut metadata = Metadata {
             capture: crate::metadata::Capture::from_raw(raw_metadata.as_ref(), &source)?,
             iso: raw_metadata.as_ref().and_then(|m| {
                 m.exif
@@ -472,8 +481,25 @@ impl SensorImage {
                 .and_then(|m| m.exif.fnumber)
                 .and_then(positive),
             lens_profile,
-            lens_profile_error,
+            lens_profile_error: None,
         };
+        let distance = raw_metadata
+            .as_ref()
+            .and_then(|m| m.exif.subject_distance)
+            .and_then(positive);
+        match crate::lens::lookup_lensfun(&metadata, distance) {
+            Ok(Some(lens)) => {
+                metadata
+                    .lens_profile
+                    .get_or_insert_with(Default::default)
+                    .lensfun = Some(lens)
+            }
+            Ok(None) => {}
+            Err(e) => lens_warnings.push(format!("{e:#}")),
+        }
+        if !lens_warnings.is_empty() {
+            metadata.lens_profile_error = Some(lens_warnings.join("; "));
+        }
         Ok(Self {
             metadata,
             data,

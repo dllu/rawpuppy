@@ -1,22 +1,77 @@
 # Camera lens correction
 
-New documents use available embedded Fujifilm distortion, vignetting and lateral
-chromatic-aberration data.
-The editor's Geometry & lens controls show the lens identity and let either
-correction be disabled. Manual distortion, fringe scales and vignetting remain adjustments to
-the same composed map and gain. The original sensor buffer is unchanged.
+New RAW documents select **Automatic**. For each of distortion, lateral chromatic
+aberration (CA) and vignetting, Rawpuppy uses a valid embedded camera table first
+and a matching Lensfun calibration second. The red and blue CA curves form one
+pair. Unmatched components start disabled. Developed RGB inputs start with
+profile corrections off.
 
-Saved recipes explicitly record `lens.mode = "embedded_v1"`. Recipes without the
-new field retain their previous rendering with camera corrections off. The default
-off field is omitted when serializing, preserving historical recipe hashes and
-saved synthesis layers. Existing embedded recipes without the new
-`lens.chromatic_aberration` flag keep CA off; false is omitted during serialization,
-preserving their hashes too. New documents explicitly enable CA when both camera
-channel curves are available. Selecting camera corrections changes that hash and
-requires regeneration of preceding-edit-dependent fills. Compare retains geometry
-and camera corrections, keeping the same framing while comparing other edits.
+Under **Crop & geometry → Lens corrections**, the source menu offers Automatic,
+Embedded, Lensfun, Manual and Off. Automatic shows the source of each component.
+Each correction can be disabled independently. Expand **Lensfun coefficients** to
+edit the effective polynomial or reset it to the profile. Manual starts with the
+matched Lensfun coefficients when available and neutral values otherwise. Its
+saved coefficients also work on images without any profile. The existing
+distortion, fringe and light controls still compose with these adjustments.
 
-## Metadata and conventions
+New recipes record the source, enabled components and any coefficient overrides.
+The historical `embedded_v1` mode continues to use embedded curves exclusively.
+Recipes without a lens section retain corrections off, and missing CA flags
+retain CA off. Default and empty override fields are omitted to preserve
+historical recipe hashes and saved synthesis layers.
+
+## Lensfun calibration
+
+Rawpuppy uses the pinned Rust port of Lensfun and its bundled database offline.
+Lookup considers the original EXIF lens name and the decoder's resolved name,
+the camera mount, lens aliases, and the calibration crop factor. A fixed camera
+mount can identify its built-in lens. Ambiguous lens names are skipped. For an
+unknown camera, a recorded 35 mm equivalent can establish the crop factor.
+Lensfun interpolates at the recorded focal length. Vignetting also uses the
+aperture and subject distance. An absent aperture disables database vignetting.
+An absent distance uses the far-focus setting of 1,000 m.
+
+The effective radius `r` is measured in half-diagonals of the captured frame.
+The import converts Lensfun's calibration crop and aspect ratio into these units.
+All radial models in the shipped database feed the same four-channel CPU/GPU LUT.
+
+| Correction | Lensfun models | Effective value |
+| --- | --- | --- |
+| Distortion | Poly3, Poly5, PTLens | Backward scale `1 + a·r + b·r² + c·r³ + d·r⁴` |
+| Lateral CA | Linear, Poly3 | Red and blue scales `v + c·r + b·r²`, evaluated after distortion |
+| Vignetting | PA | Reciprocal transmission `1 / (1 + k1·r² + k2·r⁴ + k3·r⁶)` at each sampled source channel |
+
+An unphysical database fit, such as a vignette polynomial that crosses zero
+before the corner, disables that component. Lensfun coefficients in the editor
+are expressed in the units above. Each CA channel samples the original camera
+RGB before color calibration mixes channels.
+
+## Redistribution
+
+Rawpuppy's application source is MIT-licensed. Lensfun's library and database
+have separate licenses. The Rust port used here is LGPL-3.0-or-later and the
+bundled database is CC BY-SA 3.0 Unported. Both permit vendoring and
+redistribution. Keep the notices and applicable terms with each component.
+[Upstream license statement](https://lensfun.github.io/manual/latest/license.html) ·
+[Rust port attribution and license](https://github.com/vdavid/lensfun-rs/blob/v0.7.0/NOTICE)
+
+For source distributions, retain the attribution, copyright notices and license
+texts. Distribute database adaptations with attribution, a description of the
+changes and the applicable ShareAlike terms. Rawpuppy uses the database supplied
+by the crate without modifications. [Database license](https://creativecommons.org/licenses/by-sa/3.0/legalcode.en)
+
+For a statically linked binary, ship the notices and GPL/LGPL texts and offer
+the matching buildable source alongside the binary under LGPL section 4(d)(0).
+Include the exact library source, application source, locked dependencies and
+build instructions needed to link a modified library. Cargo distributors can
+package the checked-out revision and use `cargo vendor --locked` in a separate
+directory, including its emitted Cargo configuration. Preserve the right to
+modify the library and reverse-engineer the combined work to debug those
+modifications. Include installation information where section 4(e) requires it.
+The command `rawpuppy lensfun-licenses` prints the notices and full texts from
+the executable. [Redistribution notices and licenses](licenses/lensfun)
+
+## Embedded Fujifilm and Sony tables
 
 RAF's second TIFF supplies FujiIFD tags `0xf00b` (distortion), `0xf00f` (CA), and
 `0xf010` (vignetting). Rawler parses the TIFF; Rawpuppy validates table shape,
@@ -45,6 +100,17 @@ validation. CA scales must remain positive; malformed or missing selected curves
 are rejected before rendering. Manual red/blue fringe scales multiply the compiled
 camera maps, so each channel samples the original through one composed map.
 
+Sony Bayer ARWs can store signed, count-prefixed tables in their raw TIFF
+SubIFD. Rawpuppy supports the 16-knot distortion (0x7037) and shading (0x7032)
+tables and the paired 16-knot CA table (0x7035). The knot radius is
+`(i + 0.5) / 15` and the central interval takes the first value. Sony's
+distortion and CA increments use units of 2⁻¹⁴ and 2⁻²¹ respectively. Shading
+code `n` gives transmission `2^(0.5 − 0.5 × 2^(n/8192))`. The camera can retain
+usable RAW calibration even with JPEG distortion correction switched off.
+An unavailable flag or unsupported table layout allows fallback for that
+component. These conventions are reverse-engineered. [Lensmeta's Sony table
+interpretation](https://github.com/Peter-Zsoldos/lensmeta)
+
 ## Composition and framing
 
 A 4,097-entry, four-component lookup stores the green map, linear gain, red map
@@ -65,7 +131,11 @@ cropping or synthesis; the camera setting does not automatically crop those edit
 
 ## Validation
 
-Eight lens tests cover known-coordinate maps and gains, barrel/pincushion boundary
+The [GFX 50R and α7R II checks](2026-12-02-lensfun-and-sony-corrections.md) compare
+embedded and Lensfun correction on photographed straight edges and on the Batis 18 mm
+vertical perspective fit.
+
+Lens tests cover known-coordinate maps and gains, barrel/pincushion boundary
 coverage for every channel, actual GFX curve samples and invalid data, historical
 saved-fill hashes and legacy embedded-recipe hashes. CUDA and Vulkan parity explicitly include camera correction alongside
 manual geometry, scene and local edits, all EXIF orientations and the

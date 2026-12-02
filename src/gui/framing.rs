@@ -247,6 +247,26 @@ struct GuideDrag {
     original: PerspectiveGuide,
 }
 
+fn edit_terms<const N: usize>(
+    ui: &mut egui::Ui,
+    name: &str,
+    terms: &[&str; N],
+    values: &mut [f32; N],
+    speed: f64,
+) -> bool {
+    ui.label(name);
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        for (term, value) in terms.iter().zip(values) {
+            ui.label(*term);
+            changed |= ui
+                .add(egui::DragValue::new(value).speed(speed).max_decimals(7))
+                .changed();
+        }
+    });
+    changed
+}
+
 impl Editor {
     pub(super) fn sync_framing_aspect(&mut self) {
         if let Some(image) = &self.image {
@@ -278,55 +298,148 @@ impl Editor {
         if let Some(name) = image.metadata.lens_model.as_ref() {
             ui.label(egui::RichText::new(name).small().color(Color32::GRAY));
         }
-        let profile = image.metadata.lens_profile.as_ref();
-        let available = profile.is_some_and(|p| {
-            p.distortion.is_some() || p.vignette.is_some() || p.has_chromatic_aberration()
-        });
-        let mut enabled = self.edits.lens.mode != LensMode::Off;
-        if ui
-            .add_enabled(
-                available,
-                egui::Checkbox::new(&mut enabled, "Camera lens corrections"),
-            )
-            .changed()
-        {
-            self.edits.lens = if enabled {
-                LensEdits {
-                    mode: LensMode::EmbeddedV1,
-                    distortion: profile.is_some_and(|p| p.distortion.is_some()),
-                    vignette: profile.is_some_and(|p| p.vignette.is_some()),
-                    chromatic_aberration: profile.is_some_and(|p| p.has_chromatic_aberration()),
-                    auto_frame: true,
+        let empty = crate::lens::LensProfile::default();
+        let profile = image.metadata.lens_profile.as_ref().unwrap_or(&empty);
+        let edits = &mut self.edits.lens;
+        let label = |mode| match mode {
+            LensMode::Off => "Off",
+            LensMode::Auto => "Automatic",
+            LensMode::EmbeddedV1 => "Embedded",
+            LensMode::Lensfun => "Lensfun",
+            LensMode::Manual => "Manual",
+        };
+        let mut mode = edits.mode;
+        egui::ComboBox::from_label("Profile source")
+            .selected_text(label(mode))
+            .show_ui(ui, |ui| {
+                for source in [
+                    LensMode::Auto,
+                    LensMode::EmbeddedV1,
+                    LensMode::Lensfun,
+                    LensMode::Manual,
+                    LensMode::Off,
+                ] {
+                    ui.add_enabled_ui(
+                        source == LensMode::Off || profile.defaults(source).mode != LensMode::Off,
+                        |ui| {
+                            ui.selectable_value(&mut mode, source, label(source));
+                        },
+                    );
                 }
-            } else {
-                LensEdits::default()
-            };
-        }
-        if enabled {
-            ui.horizontal(|ui| {
-                ui.add_enabled(
-                    profile.is_some_and(|p| p.distortion.is_some()),
-                    egui::Checkbox::new(&mut self.edits.lens.distortion, "Distortion"),
-                );
-                ui.add_enabled(
-                    profile.is_some_and(|p| p.vignette.is_some()),
-                    egui::Checkbox::new(&mut self.edits.lens.vignette, "Vignetting"),
-                );
             });
-            ui.add_enabled(
-                profile.is_some_and(|p| p.has_chromatic_aberration()),
-                egui::Checkbox::new(
-                    &mut self.edits.lens.chromatic_aberration,
-                    "Chromatic aberration",
+        if mode != edits.mode {
+            *edits = profile.defaults(mode);
+        }
+        if mode != LensMode::Off {
+            let available = profile.defaults(mode);
+            let p = profile.polynomials(mode);
+            if mode != LensMode::Manual
+                && !p.is_empty()
+                && let Some(lens) = &profile.lensfun
+            {
+                ui.small(format!("Lensfun · {} {}", lens.maker, lens.model));
+            }
+            for (name, enabled, selected, lensfun) in [
+                (
+                    "Distortion",
+                    available.distortion,
+                    &mut edits.distortion,
+                    p.distortion.is_some(),
                 ),
-            );
-            ui.checkbox(
-                &mut self.edits.lens.auto_frame,
-                "Avoid camera correction gaps",
-            );
+                (
+                    "Chromatic aberration",
+                    available.chromatic_aberration,
+                    &mut edits.chromatic_aberration,
+                    p.tca.is_some(),
+                ),
+                (
+                    "Vignetting",
+                    available.vignette,
+                    &mut edits.vignette,
+                    p.vignette.is_some(),
+                ),
+            ] {
+                let name = if mode == LensMode::Auto && enabled {
+                    format!("{name} · {}", if lensfun { "Lensfun" } else { "embedded" })
+                } else {
+                    name.to_owned()
+                };
+                ui.add_enabled(
+                    available.mode != LensMode::Off && enabled,
+                    egui::Checkbox::new(selected, name),
+                );
+            }
+            ui.checkbox(&mut edits.auto_frame, "Avoid camera correction gaps");
+            if !p.is_empty() {
+                ui.collapsing(
+                    if mode == LensMode::Manual {
+                        "Manual coefficients"
+                    } else {
+                        "Lensfun coefficients"
+                    },
+                    |ui| {
+                        let overrides = &mut edits.overrides;
+                        if let Some(base) = p.distortion {
+                            let mut values = overrides.distortion.unwrap_or(base);
+                            if edit_terms(
+                                ui,
+                                "Distortion scale",
+                                &["r", "r²", "r³", "r⁴"],
+                                &mut values,
+                                0.0001,
+                            ) {
+                                overrides.distortion = (values != base).then_some(values);
+                            }
+                        }
+                        if let Some(base) = p.tca {
+                            let mut values = overrides.tca.unwrap_or(base);
+                            let mut changed = false;
+                            for (name, channel) in
+                                ["Red scale", "Blue scale"].into_iter().zip(&mut values)
+                            {
+                                changed |= edit_terms(
+                                    ui,
+                                    name,
+                                    &["constant", "r", "r²"],
+                                    channel,
+                                    0.000001,
+                                );
+                            }
+                            if changed {
+                                overrides.tca = (values != base).then_some(values);
+                            }
+                        }
+                        if let Some(base) = p.vignette {
+                            let mut values = overrides.vignette.unwrap_or(base);
+                            if edit_terms(
+                                ui,
+                                "Transmission",
+                                &["r²", "r⁴", "r⁶"],
+                                &mut values,
+                                0.0001,
+                            ) {
+                                overrides.vignette = (values != base).then_some(values);
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                !overrides.is_empty(),
+                                egui::Button::new(if mode == LensMode::Manual {
+                                    "Reset to neutral"
+                                } else {
+                                    "Reset to profile"
+                                }),
+                            )
+                            .clicked()
+                        {
+                            *overrides = Default::default();
+                        }
+                    },
+                );
+            }
         }
         if let Some(error) = &image.metadata.lens_profile_error {
-            ui.label(egui::RichText::new("Camera correction data unavailable").small())
+            ui.small("Some lens calibration data could not be read")
                 .on_hover_text(error);
         }
         slider(

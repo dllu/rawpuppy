@@ -1,6 +1,9 @@
-//! Embedded lens metadata, read independently of immutable sensor pixels.
+//! Compile embedded camera tables and Lensfun calibration into one radial lookup.
+mod database;
+pub(crate) mod sony;
 use crate::edits::{LensEdits, LensMode};
 use anyhow::{Context, Result, bail, ensure};
+pub(crate) use database::lookup as lookup_lensfun;
 use rawler::{
     decoders::raf::FujiIFD,
     formats::tiff::{IFD, SRational, Value},
@@ -19,48 +22,172 @@ pub struct RadialTable {
     pub knots: Vec<[f32; 2]>,
 }
 
+/// Effective Lensfun coefficients in half-diagonal units, shared with the editor.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct LensPolynomials {
+    /// Scale = 1 + a r + b r² + c r³ + d r⁴.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distortion: Option<[f32; 4]>,
+    /// Red and blue scales = v + c r + b r² at the distorted green position.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tca: Option<[[f32; 3]; 2]>,
+    /// Transmission = 1 + k1 r² + k2 r⁴ + k3 r⁶ at the source position.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vignette: Option<[f32; 3]>,
+}
+
+fn radial_scale([a, b, c, d]: [f32; 4], r: f32) -> f32 {
+    1. + r * (a + r * (b + r * (c + r * d)))
+}
+
+fn channel_scale([v, c, b]: [f32; 3], r: f32) -> f32 {
+    v + r * (c + r * b)
+}
+
+fn transmission([k1, k2, k3]: [f32; 3], r2: f32) -> f32 {
+    let x = r2.min(1.);
+    1. + x * (k1 + x * (k2 + x * k3))
+}
+
+impl LensPolynomials {
+    const IDENTITY: Self = Self {
+        distortion: Some([0.; 4]),
+        tca: Some([[1., 0., 0.]; 2]),
+        vignette: Some([0.; 3]),
+    };
+
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LensfunProfile {
+    pub maker: String,
+    pub model: String,
+    pub coefficients: LensPolynomials,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct LensProfile {
     pub distortion: Option<RadialTable>,
     pub red_ca: Option<RadialTable>,
     pub blue_ca: Option<RadialTable>,
     pub vignette: Option<RadialTable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lensfun: Option<LensfunProfile>,
+}
+
+#[derive(Clone, Copy)]
+enum Calibration<E, P> {
+    Embedded(E),
+    Polynomial(P),
+}
+
+impl<E, P> Calibration<E, P> {
+    fn coefficients(self) -> Option<P> {
+        match self {
+            Self::Embedded(_) => None,
+            Self::Polynomial(p) => Some(p),
+        }
+    }
+}
+
+struct Selected<'a> {
+    distortion: Option<Calibration<&'a RadialTable, [f32; 4]>>,
+    tca: Option<Calibration<[&'a RadialTable; 2], [[f32; 3]; 2]>>,
+    vignette: Option<Calibration<&'a RadialTable, [f32; 3]>>,
+}
+
+impl LensMode {
+    fn select<E, P>(
+        self,
+        table: Option<E>,
+        polynomial: Option<P>,
+        custom: Option<P>,
+    ) -> Option<Calibration<E, P>> {
+        let embedded = table.map(Calibration::Embedded);
+        let lensfun = polynomial.map(|p| Calibration::Polynomial(custom.unwrap_or(p)));
+        match self {
+            Self::Off => None,
+            Self::Lensfun | Self::Manual => lensfun,
+            Self::EmbeddedV1 => embedded,
+            Self::Auto => embedded.or(lensfun),
+        }
+    }
 }
 
 impl LensProfile {
     pub fn has_chromatic_aberration(&self) -> bool {
-        self.red_ca.is_some() && self.blue_ca.is_some()
+        self.select(LensMode::Auto, LensPolynomials::default())
+            .tca
+            .is_some()
+    }
+
+    fn select(&self, mode: LensMode, overrides: LensPolynomials) -> Selected<'_> {
+        let p = if mode == LensMode::Manual {
+            LensPolynomials::IDENTITY
+        } else {
+            self.lensfun
+                .as_ref()
+                .map(|l| l.coefficients)
+                .unwrap_or_default()
+        };
+        let tca = self
+            .red_ca
+            .as_ref()
+            .zip(self.blue_ca.as_ref())
+            .map(|(r, b)| [r, b]);
+        Selected {
+            distortion: mode.select(self.distortion.as_ref(), p.distortion, overrides.distortion),
+            vignette: mode.select(self.vignette.as_ref(), p.vignette, overrides.vignette),
+            tca: mode.select(tca, p.tca, overrides.tca),
+        }
+    }
+
+    pub fn polynomials(&self, mode: LensMode) -> LensPolynomials {
+        let s = self.select(mode, LensPolynomials::default());
+        LensPolynomials {
+            distortion: s.distortion.and_then(Calibration::coefficients),
+            vignette: s.vignette.and_then(Calibration::coefficients),
+            tca: s.tca.and_then(Calibration::coefficients),
+        }
+    }
+
+    pub fn defaults(&self, mode: LensMode) -> LensEdits {
+        let s = self.select(mode, LensPolynomials::default());
+        let distortion = s.distortion.is_some();
+        let vignette = s.vignette.is_some();
+        let chromatic_aberration = s.tca.is_some();
+        if distortion || vignette || chromatic_aberration {
+            LensEdits {
+                mode,
+                distortion,
+                vignette,
+                chromatic_aberration,
+                overrides: if mode == LensMode::Manual {
+                    self.polynomials(LensMode::Lensfun)
+                } else {
+                    LensPolynomials::default()
+                },
+                ..LensEdits::default()
+            }
+        } else {
+            LensEdits::default()
+        }
     }
 
     pub fn validate(&self) -> Result<()> {
-        for table in [
-            &self.distortion,
-            &self.red_ca,
-            &self.blue_ca,
-            &self.vignette,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            table.validate()?;
-        }
-        if let Some(table) = &self.distortion {
-            ensure!(
-                table.knots.iter().all(|k| k[1] > -100.),
-                "Embedded distortion must retain positive radial scale"
-            );
-        }
-        if let Some(table) = &self.vignette {
-            ensure!(
-                table.knots.iter().all(|k| k[1] > 0.),
-                "Embedded lens transmission must be positive"
-            );
-        }
-        for table in [&self.red_ca, &self.blue_ca].into_iter().flatten() {
-            ensure!(
-                table.knots.iter().all(|k| k[1] > -1.),
-                "Embedded chromatic aberration must retain positive radial scale"
-            );
+        for (table, limit) in [
+            (&self.distortion, -100.),
+            (&self.red_ca, -1.),
+            (&self.blue_ca, -1.),
+            (&self.vignette, 0.),
+        ] {
+            if let Some(table) = table {
+                table.validate_values(limit)?;
+            }
         }
         Ok(())
     }
@@ -71,6 +198,8 @@ pub struct Correction {
     pub distortion: bool,
     pub vignette: bool,
     pub chromatic_aberration: bool,
+    /// Lensfun corrects falloff in source space before sampling displaced RGB planes.
+    pub channel_vignette: bool,
     /// Green map, scene-linear gain, red map, blue map; uniform in r².
     pub lut: Vec<[f32; 4]>,
     pub frame_scale: f32,
@@ -81,6 +210,7 @@ impl Default for Correction {
             distortion: false,
             vignette: false,
             chromatic_aberration: false,
+            channel_vignette: false,
             lut: Vec::new(),
             frame_scale: 1.,
         }
@@ -104,6 +234,15 @@ impl RadialTable {
         );
         Ok(())
     }
+    fn validate_values(&self, limit: f32) -> Result<()> {
+        self.validate()?;
+        ensure!(
+            self.knots.iter().all(|k| k[1] > limit),
+            "Embedded lens scale or transmission must be positive"
+        );
+        Ok(())
+    }
+
     fn interpolate(&self, radius: f32, center: f32) -> f32 {
         let mut previous = [0., center];
         for &next in &self.knots {
@@ -135,94 +274,83 @@ impl Correction {
             width > 0 && height > 0,
             "Lens correction needs nonzero image dimensions"
         );
-        let profile = profile.context("This image has no usable embedded lens profile")?;
-        let distortion = if e.distortion {
-            Some(
-                profile
-                    .distortion
-                    .as_ref()
-                    .context("No embedded distortion table")?,
-            )
+        let empty = LensProfile::default();
+        let profile = if e.mode == LensMode::Manual {
+            &empty
         } else {
-            None
+            profile.context("This image has no usable lens profile")?
         };
-        let vignette = if e.vignette {
-            Some(
-                profile
-                    .vignette
-                    .as_ref()
-                    .context("No embedded vignetting table")?,
-            )
-        } else {
-            None
-        };
-        let (red, blue) = if e.chromatic_aberration {
-            (
-                Some(
-                    profile
-                        .red_ca
-                        .as_ref()
-                        .context("No embedded red CA table")?,
-                ),
-                Some(
-                    profile
-                        .blue_ca
-                        .as_ref()
-                        .context("No embedded blue CA table")?,
-                ),
-            )
-        } else {
-            (None, None)
-        };
-        for table in [distortion, vignette, red, blue].into_iter().flatten() {
-            table.validate()?;
+        let selected = profile.select(e.mode, e.overrides);
+        fn enabled<T>(flag: bool, curve: Option<T>, name: &'static str) -> Result<Option<T>> {
+            flag.then(|| curve.context(name)).transpose()
         }
-        if let Some(t) = distortion {
-            ensure!(
-                t.knots.iter().all(|k| k[1] > -100.),
-                "Embedded distortion must retain positive radial scale"
-            );
+        let distortion = enabled(
+            e.distortion,
+            selected.distortion,
+            "No distortion calibration",
+        )?;
+        let vignette = enabled(e.vignette, selected.vignette, "No vignetting calibration")?;
+        let tca = enabled(
+            e.chromatic_aberration,
+            selected.tca,
+            "No chromatic aberration calibration",
+        )?;
+        use Calibration::{Embedded, Polynomial};
+        if let Some(Embedded(t)) = distortion {
+            t.validate_values(-100.)?;
         }
-        if let Some(t) = vignette {
-            ensure!(
-                t.knots.iter().all(|k| k[1] > 0.),
-                "Embedded lens transmission must be positive"
-            );
+        if let Some(Embedded(t)) = vignette {
+            t.validate_values(0.)?;
         }
-        for table in [red, blue].into_iter().flatten() {
-            ensure!(
-                table.knots.iter().all(|k| k[1] > -1.),
-                "Embedded chromatic aberration must retain positive radial scale"
-            );
+        if let Some(Embedded(tables)) = tca {
+            for t in tables {
+                t.validate_values(-1.)?;
+            }
         }
         let diagonal = (width as f64).hypot(height as f64) * 0.5;
         let mut out = Self {
-            distortion: distortion.is_some(),
-            vignette: vignette.is_some(),
-            chromatic_aberration: red.is_some(),
+            distortion: e.distortion,
+            vignette: e.vignette,
+            chromatic_aberration: e.chromatic_aberration,
+            channel_vignette: matches!(vignette, Some(Polynomial(_))),
             lut: Vec::with_capacity(LUT_SAMPLES),
             frame_scale: 1.,
         };
         for i in 0..LUT_SAMPLES {
-            let radius = ((i as f32 / (LUT_SAMPLES - 1) as f32) * MAX_RADIUS2).sqrt();
-            let geometric = distortion.map_or(1., |t| {
-                1. + t.interpolate(radius * (diagonal / t.radius_pixels as f64) as f32, 0.) * 0.01
-            });
-            let gain = vignette.map_or(1., |t| {
-                100. / t.interpolate(radius * (diagonal / t.radius_pixels as f64) as f32, 100.)
-            });
-            let channel_scale = |table: Option<&RadialTable>| {
-                table.map_or(1., |t| {
-                    1. + t.interpolate(radius * (diagonal / t.radius_pixels as f64) as f32, 0.)
-                })
+            let r2 = (i as f32 / (LUT_SAMPLES - 1) as f32) * MAX_RADIUS2;
+            let r = r2.sqrt();
+            let sample = |table: &RadialTable, center: f32| {
+                table.interpolate(r * (diagonal / table.radius_pixels as f64) as f32, center)
             };
-            let red = geometric * channel_scale(red);
-            let blue = geometric * channel_scale(blue);
+            let geometric = match distortion {
+                Some(Polynomial(p)) => radial_scale(p, r),
+                Some(Embedded(t)) => 1. + sample(t, 0.) * 0.01,
+                None => 1.,
+            };
+            let gain = match vignette {
+                Some(Polynomial(p)) => 1. / transmission(p, r2),
+                Some(Embedded(t)) => 100. / sample(t, 100.),
+                None => 1.,
+            };
+            let scales = match tca {
+                Some(Polynomial(channels)) => {
+                    let x = r * geometric;
+                    channels.map(|p| channel_scale(p, x))
+                }
+                Some(Embedded(channels)) => channels.map(|t| 1. + sample(t, 0.)),
+                None => [1.; 2],
+            };
+            let node = [
+                geometric,
+                gain,
+                geometric * scales[0],
+                geometric * scales[1],
+            ];
             ensure!(
-                [geometric, gain, red, blue].iter().all(|v| v.is_finite()),
-                "Lens correction exceeds numeric range"
+                node.iter().all(|v| v.is_finite() && *v > 0.),
+                "Lens calibration produces an invalid scale or gain"
             );
-            out.lut.push([geometric, gain, red, blue]);
+            out.lut.push(node);
         }
         if e.auto_frame && (out.distortion || out.chromatic_aberration) {
             // Every rectangle-boundary radius lies between the short-side midpoint
@@ -283,15 +411,17 @@ fn tables(value: &Value, channels: usize) -> Result<Vec<RadialTable>> {
     let count = usize::try_from(header.d)?;
     let expected = count
         .checked_mul(channels + 1)
-        .and_then(|n| n.checked_add(if channels == 2 { 2 } else { 1 }))
+        .and_then(|n| n.checked_add(1))
         .context("Embedded lens table size overflow")?;
-    ensure!(values.len() == expected, "Invalid Fuji lens table length");
-    if channels == 2 {
+    // GFX 50R omits the trailing copy of the CA header used by GFX100S.
+    if channels == 2 && values.len().checked_sub(expected) == Some(1) {
         let repeated = values.last().unwrap();
         ensure!(
             repeated.n == header.n && repeated.d == header.d,
             "Inconsistent Fuji chromatic-aberration table header"
         );
+    } else {
+        ensure!(values.len() == expected, "Invalid Fuji lens table length");
     }
     let radii: Vec<f32> = values[1..=count]
         .iter()
@@ -326,6 +456,16 @@ fn tables(value: &Value, channels: usize) -> Result<Vec<RadialTable>> {
 /// RAF's second TIFF contains these tags. Older files may have only raw pixels
 /// at that location; they correctly yield no embedded profile.
 pub fn read_raf(source: &RawSource) -> Result<Option<LensProfile>> {
+    let mut warnings = Vec::new();
+    let profile = read_raf_parts(source, &mut warnings)?;
+    ensure!(warnings.is_empty(), "{}", warnings.join("; "));
+    Ok(profile)
+}
+
+pub(crate) fn read_raf_parts(
+    source: &RawSource,
+    warnings: &mut Vec<String>,
+) -> Result<Option<LensProfile>> {
     let signature = source.subview(0, 8)?;
     if signature != b"FUJIFILM" {
         return Ok(None);
@@ -345,16 +485,27 @@ pub fn read_raf(source: &RawSource) -> Result<Option<LensProfile>> {
         &[FujiIFD::FujiIFD as u16],
     )?;
     let mut profile = LensProfile::default();
-    for (tag, channels) in [
-        (FujiIFD::GeometricDistortionParams, 1),
-        (FujiIFD::ChromaticAberrationParams, 2),
-        (FujiIFD::VignettingParams, 1),
+    for (tag, channels, limit) in [
+        (FujiIFD::GeometricDistortionParams, 1, -100.),
+        (FujiIFD::ChromaticAberrationParams, 2, -1.),
+        (FujiIFD::VignettingParams, 1, 0.),
     ] {
         let Some(ifd) = root.find_first_ifd_with_tag(tag) else {
             continue;
         };
-        let data = tables(&ifd.get_entry(tag).unwrap().value, channels)
-            .with_context(|| format!("Reading {tag:?}"))?;
+        let data = tables(&ifd.get_entry(tag).unwrap().value, channels).and_then(|tables| {
+            for t in &tables {
+                t.validate_values(limit)?;
+            }
+            Ok(tables)
+        });
+        let data = match data {
+            Ok(data) => data,
+            Err(error) => {
+                warnings.push(format!("Reading {tag:?}: {error:#}"));
+                continue;
+            }
+        };
         let mut data = data.into_iter();
         match tag {
             FujiIFD::GeometricDistortionParams => profile.distortion = data.next(),
@@ -366,7 +517,6 @@ pub fn read_raf(source: &RawSource) -> Result<Option<LensProfile>> {
             _ => unreachable!(),
         }
     }
-    profile.validate()?;
     Ok((profile != LensProfile::default()).then_some(profile))
 }
 
@@ -399,6 +549,11 @@ mod tests {
         assert_eq!(ca.len(), 2);
         assert_eq!(ca[0].knots[2][1], 0.3);
         assert_eq!(ca[1].knots[2][1], 0.31);
+        let Value::SRational(mut short) = value(2) else {
+            unreachable!()
+        };
+        short.pop();
+        assert_eq!(tables(&Value::SRational(short), 2).unwrap(), ca);
     }
 
     #[test]
@@ -412,7 +567,7 @@ mod tests {
                 1 => v[2].d = 0,
                 2 => v[2] = v[1],
                 3 => {
-                    v.pop();
+                    v.truncate(v.len() - 2);
                 }
                 4 => v.last_mut().unwrap().n += 1,
                 _ => unreachable!(),

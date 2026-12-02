@@ -235,6 +235,14 @@ impl Capture {
         }
         Ok(capture)
     }
+    pub(crate) fn lens_model(&self) -> Option<&str> {
+        let value = self.exif.get(&(rawler::tags::ExifTag::LensModel as u16))?;
+        let text = std::str::from_utf8(value.as_bytes())
+            .ok()?
+            .trim_end_matches('\0')
+            .trim();
+        (!text.is_empty()).then_some(text)
+    }
     pub(crate) fn byte_len(&self) -> usize {
         [&self.root, &self.exif, &self.gps, &self.interop]
             .iter()
