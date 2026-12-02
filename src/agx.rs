@@ -1,6 +1,7 @@
 //! Photographic AgX from independently sampled oracle output, with tetrahedral interpolation.
 //! Working coordinates stay linear sRGB; formation is evaluated in linear Rec.2020.
 use crate::color::{self, Matrix};
+use crate::highlights::{chroma_weight, smooth_unit};
 use std::sync::OnceLock;
 
 mod controls;
@@ -67,14 +68,10 @@ pub(crate) fn map_highlight(
         return formed;
     }
     let min = scene[0].min(scene[1]).min(scene[2]);
-    let smooth = |t: f32| {
-        let t = t.clamp(0., 1.);
-        t * t * (3. - 2. * t)
-    };
     // Exclude nearly neutral lights and fade in over the next two stops.
     let chroma = (source_peak - min) / source_peak;
     let mix =
-        amount * smooth((chroma - 0.15) / 0.65) * smooth((source_peak / reference_peak - 1.) / 3.);
+        amount * chroma_weight(chroma) * smooth_unit((source_peak / reference_peak - 1.) / 3.);
     if mix == 0. {
         return formed;
     }

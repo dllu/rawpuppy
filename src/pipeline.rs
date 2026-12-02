@@ -37,6 +37,11 @@ pub struct Pipeline<'a> {
     pub(crate) agx_formation: Option<crate::agx::Formation>,
 }
 
+pub(crate) struct SceneSample {
+    pub rgb: [f32; 3],
+    camera: [f32; 3],
+}
+
 #[derive(Debug)]
 pub struct Rendered {
     pub width: usize,
@@ -98,7 +103,7 @@ impl<'a> Pipeline<'a> {
         Ok(pipeline)
     }
 
-    pub(crate) fn sample_scene(&self, uv: [f32; 2]) -> Option<[f32; 3]> {
+    pub(crate) fn sample_scene(&self, uv: [f32; 2]) -> Option<SceneSample> {
         let p = self.geometry.map(uv, 1)?;
         let mut rgb = self.source.sample(p, &self.edits.raw)?;
         let recovering = self.edits.raw.recover_highlights && self.source.raw_integer;
@@ -111,6 +116,7 @@ impl<'a> Pipeline<'a> {
                 positions[channel] = p;
             }
         }
+        let camera = rgb;
         if recovering && rgb.iter().any(|v| *v >= crate::highlights::MASK_THRESHOLD) {
             let clipping = std::array::from_fn(|c| {
                 self.source.clipping_weights(positions[c], &self.edits.raw)[c]
@@ -137,24 +143,30 @@ impl<'a> Pipeline<'a> {
             + grad.exposure * transition)
             .exp2()
             * camera_gain;
-        Some(color::apply(self.calibration, rgb).map(|x| x * gain))
+        Some(SceneSample {
+            rgb: color::apply(self.calibration, rgb).map(|x| x * gain),
+            camera,
+        })
     }
 
     fn base(&self, uv: [f32; 2]) -> [f32; 4] {
-        let Some(rgb) = self.sample_scene(uv) else {
+        let Some(SceneSample { rgb, camera }) = self.sample_scene(uv) else {
             return [0.; 4];
         };
         let rgb = match self.edits.tone.mapper {
             ToneMapper::Agx => color::agx_legacy(rgb),
-            ToneMapper::AgxSdr => crate::agx::map_highlight(
-                rgb,
-                self.edits.tone.agx.highlight_purity,
-                self.agx_reference_peak,
-                |scene| match &self.agx_formation {
+            ToneMapper::AgxSdr => {
+                let mut amount = self.edits.tone.agx.highlight_purity;
+                if amount > 0. && self.source.raw_integer {
+                    amount *=
+                        crate::highlights::purity_confidence(camera, self.source.metadata.as_shot);
+                }
+                let form = |scene| match &self.agx_formation {
                     Some(formation) => formation.map(scene),
                     None => color::agx(scene),
-                },
-            ),
+                };
+                crate::agx::map_highlight(rgb, amount, self.agx_reference_peak, form)
+            }
             ToneMapper::Linear => rgb,
         };
         let luma = color::luminance(rgb);

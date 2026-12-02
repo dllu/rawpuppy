@@ -39,7 +39,11 @@ Rawpuppy evaluates the same AgX look at a lower exposure for bright, chromatic
 pixels. It matches the strongest channel of that reference to the highlight,
 then blends the channel ratios in display-linear RGB. The reference uses the
 photo’s AgX pivot, contrast and primaries. The effect fades in with brightness
-and scene chroma. Neutral whites follow the usual shoulder.
+and scene chroma. On integer RAW photos, Rawpuppy also checks the camera
+channels before highlight recovery and color calibration. As they approach
+sensor white, a dimmer channel with headroom can still establish the color of
+an LED. When all three channels saturate, the highlight follows the usual AgX
+shoulder at every purity setting.
 
 ## Detail
 

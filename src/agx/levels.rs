@@ -38,7 +38,7 @@ pub(crate) fn estimate(
                 u + (i % columns) as f32 * width / columns as f32 + 0.5 * width / columns as f32,
                 v + (i / columns) as f32 * height / rows as f32 + 0.5 * height / rows as f32,
             ];
-            let scene = rec2020_in_gamut(pipeline.sample_scene(uv)?);
+            let scene = rec2020_in_gamut(pipeline.sample_scene(uv)?.rgb);
             let value = if pivot {
                 color::apply(color::REC2020_TO_XYZ, scene)[1]
             } else {

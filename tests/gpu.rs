@@ -359,12 +359,12 @@ fn sensor_highlight_recovery_matches_cpu_across_orientations() {
         source.data = (0..37 * 41)
             .flat_map(|i| {
                 let x = i % 37;
-                if x < 12 {
-                    [0.2, 0.3, 0.4]
-                } else if x < 26 {
-                    [0.6, 0.995, 0.8]
-                } else {
-                    [1.; 3]
+                match x {
+                    0..8 => [0.2, 0.3, 0.4],
+                    8..16 => [0.6, 0.995, 0.8],
+                    16..24 => [1.; 3],
+                    24..30 => [1.064, 1.074, 1.062],
+                    _ => [1.068, 0.04, 1.068],
                 }
             })
             .collect();
@@ -378,6 +378,7 @@ fn sensor_highlight_recovery_matches_cpu_across_orientations() {
         let source = Arc::new(source);
         let original = source.data.clone();
         let mut edits = Edits::for_image(&source);
+        edits.tone.agx.highlight_purity = 1.;
         edits.geometry.chromatic_aberration = [0.001, -0.001];
         for mapper in [
             rawpuppy::edits::ToneMapper::Linear,

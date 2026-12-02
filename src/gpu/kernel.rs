@@ -464,8 +464,39 @@ fn smooth_unit(t: f32) -> f32 {
 }
 
 #[cube]
+fn chroma_weight(chroma: f32) -> f32 {
+    smooth_unit((chroma - 0.15) / 0.65)
+}
+
+#[cube]
+fn purity_confidence(camera: Pixel, p: &Array<f32>) -> f32 {
+    let knee = crate::highlights::PURITY_KNEE;
+    if f32::max(camera.r, f32::max(camera.g, camera.b)) <= knee {
+        f32::new(1_f32)
+    } else {
+        let r = camera.r * p[70];
+        let g = camera.g * p[71];
+        let b = camera.b * p[72];
+        let top = f32::max(r, f32::max(g, b));
+        let risk_r = smooth_unit((camera.r - knee) / (1. - knee));
+        let risk_g = smooth_unit((camera.g - knee) / (1. - knee));
+        let risk_b = smooth_unit((camera.b - knee) / (1. - knee));
+        let difference = f32::max(
+            (1. - risk_r) * (1. - r / top),
+            f32::max(
+                (1. - risk_g) * (1. - g / top),
+                (1. - risk_b) * (1. - b / top),
+            ),
+        );
+        1. - f32::max(risk_r, f32::max(risk_g, risk_b)) * (1. - chroma_weight(difference))
+    }
+}
+
+#[cube]
 fn agx_highlight(
     scene: Pixel,
+    camera: Pixel,
+    integer_raw: bool,
     p: &Array<f32>,
     lut: &Array<f32>,
     mode: u32,
@@ -477,8 +508,13 @@ fn agx_highlight(
     let peak = f32::max(scene.r, f32::max(scene.g, scene.b));
     if amount > 0. && peak > anchor {
         let chroma = (peak - f32::min(scene.r, f32::min(scene.g, scene.b))) / peak;
+        let confidence = if integer_raw {
+            purity_confidence(camera, p)
+        } else {
+            f32::new(1_f32)
+        };
         let mix =
-            amount * smooth_unit((chroma - 0.15) / 0.65) * smooth_unit((peak / anchor - 1.) / 3.);
+            amount * confidence * chroma_weight(chroma) * smooth_unit((peak / anchor - 1.) / 3.);
         if mix > 0. {
             let scale = anchor / peak;
             let reference = form_agx(
@@ -547,6 +583,7 @@ fn base(
         if rgb.a == 0. {
             zero()
         } else {
+            let camera = rgb;
             if d[21] != 0 && d[22] != 0 && f32::max(rgb.r, f32::max(rgb.g, rgb.b)) >= 0.98 {
                 let mut mask = clipping_sensor(input, d, map.r, map.g);
                 if p[25] != 0. || p[69] != 0. {
@@ -582,7 +619,15 @@ fn base(
             if d[17] == 1 {
                 calibrated = tone(calibrated);
             } else if d[17] >= 2 {
-                calibrated = agx_highlight(calibrated, p, agx_lattice, d[17], d[32] as usize);
+                calibrated = agx_highlight(
+                    calibrated,
+                    camera,
+                    d[22] != 0,
+                    p,
+                    agx_lattice,
+                    d[17],
+                    d[32] as usize,
+                );
             }
             let l = luma(calibrated);
             Pixel {

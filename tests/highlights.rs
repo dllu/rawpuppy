@@ -56,6 +56,46 @@ fn clipping_coverage_blends_continuously_into_the_fully_clipped_estimate() {
 }
 
 #[test]
+fn purity_requires_unclipped_evidence_for_color_near_sensor_white() {
+    let mut edits = Edits::default();
+    edits.scene.exposure = 3.71;
+    for custom in [false, true] {
+        if custom {
+            edits.tone.agx.contrast = 3.;
+        }
+        for recover in [false, true] {
+            edits.raw.recover_highlights = recover;
+            for (rgb, colored) in [
+                ([1.064, 1.074, 1.062], false), // Reconstructed white globe lamp, above nominal white.
+                ([0.70, 1.068, 0.69], false),   // Only the apparently dim green channel is clipped.
+                ([1.068, 0.07, 0.015], true),   // Red emitter.
+                ([1.068, 0.04, 1.068], true),   // Magenta emitter with measured low green.
+            ] {
+                let mut source = camera(rgb);
+                source.metadata.as_shot = [2.265625, 1., 2.3007813];
+                let sample =
+                    |s: &SensorImage, e: &Edits| Pipeline::compile(s, e).unwrap().sample([0.5; 2]);
+                edits.tone.agx.highlight_purity = 0.;
+                let off = sample(&source, &edits);
+                edits.tone.agx.highlight_purity = 1.;
+                let on = sample(&source, &edits);
+                source.raw_integer = false;
+                let unguarded = sample(&source, &edits);
+                assert!(
+                    unguarded[1] < off[1] - 0.01,
+                    "{rgb:?}: {off:?} {unguarded:?}"
+                );
+                if colored {
+                    assert_eq!(on, unguarded, "{rgb:?}");
+                } else {
+                    assert_eq!(on, off, "{rgb:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn recovery_keeps_valid_raw_and_signed_hdr_exact_and_legacy_recipes_compatible() {
     let source = camera([0.2, 0.3, 0.4]);
     let mut edits = Edits::for_image(&source);
