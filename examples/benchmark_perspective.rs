@@ -57,7 +57,11 @@ fn main() -> Result<()> {
             if name == "semantic" && mask.is_none() {
                 continue;
             }
-            for (mode_name, mode) in [("vertical", Mode::Vertical), ("both", Mode::Both)] {
+            for (mode_name, mode) in [
+                ("vertical", Mode::Vertical),
+                ("horizontal", Mode::Horizontal),
+                ("both", Mode::Both),
+            ] {
                 let report = perspective::analyze(&preview, mask, &edits.geometry, mode)?;
                 let stem = format!("{name}-{mode_name}");
                 std::fs::write(

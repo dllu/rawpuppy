@@ -1,8 +1,10 @@
 # Perspective guides and crop
 
-**Auto vertical** aligns reliable vertical architecture while retaining the
-scene's horizontal perspective. **Auto both** also aligns one unambiguous
-horizontal façade direction. Detection and fitting run on the photo worker.
+**Auto vertical** fits pitch and roll to vertical edges. **Auto horizontal**
+fits yaw and roll to a single family of parallel horizontal edges. Each keeps
+the other camera angle at its current setting. **Auto both** fits pitch, yaw
+and roll jointly to both families. All three share the **Rotation** slider.
+Detection and fitting run on the photo worker.
 Correction and an optional automatic crop form one undoable geometry change.
 Insufficient evidence leaves the correction unchanged and exposes the detected
 lines for review and manual editing.
@@ -10,7 +12,9 @@ The Rawpuppy XMP stores the pose and crop. The **After perspective** setting
 is in **Crop**. It can keep the current framing, fit the largest gap-free area,
 or fit the selected aspect. Each fit writes the same crop rectangle and aspect
 lock as the corresponding Crop button. A full-frame crop follows the corrected
-footprint when applying perspective.
+footprint when applying perspective or adjusting the geometry and lens controls.
+Its bounds include the curved lens-corrected sensor edges. An explicit crop
+keeps its framing.
 
 ## On-image controls
 
@@ -23,8 +27,10 @@ and gray segments are excluded. Choose **Draw vertical** or **Draw horizontal**,
 then drag on the image to add a segment. Click a line to select it, drag an
 endpoint to adjust its extent, or drag its body to move it. **Use line** and the
 axis buttons change its role. Right-click a line, press Delete on a selection,
-or use **Remove selected line** to remove it. **Apply vertical** and **Apply both**
-fit the enabled guides; two separated segments per requested axis suffice.
+or use **Remove selected line** to remove it. While editing guides, the three
+buttons read **Apply vertical**, **Apply horizontal** and **Apply both**. Each
+fits the enabled guides on its requested axes. Two separated segments per
+requested axis suffice.
 Automatic detection keeps its stricter four-line consensus requirements.
 
 Select **Crop** or press `C` to see the full corrected image, including parts
@@ -48,13 +54,14 @@ independent of RAW resolution. Generated corner fills do not affect the search.
 The main camera inputs are focal length and physical sensor width/height.
 **Lens corrections** includes the manual distortion and fringe adjustments.
 **Straighten & rotate** controls roll. **Advanced geometry** provides pitch,
-yaw, field of view, scale and shifts. The rendering pipeline
-continues to use the single composed backward homography.
+yaw, field of view and scale. Use **Crop** to move the frame. Older sidecars
+retain their saved canvas translation.
 
 ## CLI and detector
 
 ```sh
 rawpuppy perspective photo.raf --output corrected.png
+rawpuppy perspective photo.raf --mode horizontal --output horizontal.png
 rawpuppy perspective photo.raf --mode both --save-edits
 rawpuppy perspective photo.raf --mask-provider classical
 ```
@@ -78,15 +85,26 @@ direction. Apparent verticals converging inside the image, extreme poses and
 inconsistent corrected lines cause abstention. Masks select photographic edges;
 mask boundaries never supply line evidence.
 
-Vanishing points remain homogeneous, including points at infinity. Square-pixel
-coordinates handle portrait and landscape images. The solver fits camera
-directions with robust angular uncertainty. A near-upright gravity prior prevents
-steep receding façades from dominating the vertical family. Horizontal candidates
-are selected after vertical alignment and constrained to the resulting horizon.
-The solver decomposes the orthogonal rotation into the existing pinhole
-controls. A translation keeps the original center centered. Everything is folded
-into the existing backward homography, shared by CPU, CUDA, Vulkan and Metal;
-there is no additional full-image resampling pass.
+Vanishing points initialize the camera orientation and can lie at infinity.
+In automatic two-axis mode the vertical family helps identify which horizontal
+edges belong to the façade. Once the detector has selected the edges, both
+families contribute to the same rotation update.
+
+For a source line $\ell$, the normal of its plane through the optical center
+is $K^T \ell$. The fitter rotates that normal into the corrected camera with
+$R^T$ and measures the signed image-line angle from its requested axis modulo
+180°. It uses square-pixel coordinates and holds focal length fixed. The
+two-axis solver takes Gauss–Newton steps on SO(3) and saves the result in the
+renderer’s yaw, pitch and roll convention. Single-axis fits update the two
+requested slider angles directly.
+
+Automatic fits minimize weighted squared angular error. The weights use
+the detector’s segment length, straightness and agreement with its vanishing
+point. The reported error is the larger of the two per-axis 90th percentiles,
+with a 1° acceptance limit. Manual fits start with length weights capped at
+one quarter of the image width, then reweight the largest angular errors
+to minimize the worst error among the enabled guides. The guide status reports
+that worst error, with a 2° acceptance limit.
 
 The wider cooked-reference evaluation covers 22 architectural photographs and
 two non-architectural controls, including seven architecture cases reserved from

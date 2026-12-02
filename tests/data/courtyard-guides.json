@@ -1,0 +1,19 @@
+{
+  "field_of_view": 97.42787,
+  "guides": [
+    {"start": [0.5246525, 0.5833306], "end": [0.8086584, 0.58594966], "axis": "Horizontal", "enabled": true},
+    {"start": [0.3670424, 0.83392537], "end": [0.6003676, 0.8552452], "axis": "Horizontal", "enabled": true},
+    {"start": [0.2845191, 0.08168652], "end": [0.36079812, 0.07010914], "axis": "Horizontal", "enabled": true},
+    {"start": [0.21353528, 0.251422], "end": [0.25866836, 0.24641207], "axis": "Horizontal", "enabled": true},
+    {"start": [0.3062649, 0.8837796], "end": [0.8857526, 0.94627434], "axis": "Horizontal", "enabled": true},
+    {"start": [0.040620837, 0.30367056], "end": [0.03930282, 0.7065961], "axis": "Vertical", "enabled": true},
+    {"start": [0.8719904, 0.75753534], "end": [0.8710026, 0.808358], "axis": "Vertical", "enabled": true},
+    {"start": [0.9405077, 0.08988216], "end": [0.93991804, 0.15052508], "axis": "Vertical", "enabled": true},
+    {"start": [0.42999634, 0.7538403], "end": [0.6989098, 0.77097815], "axis": "Horizontal", "enabled": true},
+    {"start": [0.26576585, 0.18546197], "end": [0.41082203, 0.17060469], "axis": "Horizontal", "enabled": true},
+    {"start": [0.15982085, 0.736853], "end": [0.2813427, 0.7460189], "axis": "Horizontal", "enabled": true},
+    {"start": [0.017832642, 0.85320234], "end": [0.14623806, 0.87079704], "axis": "Horizontal", "enabled": true},
+    {"start": [0.4312693, 0.80919814], "end": [0.7836717, 0.83784026], "axis": "Horizontal", "enabled": true},
+    {"start": [0.30473918, 0.101250775], "end": [0.8717826, 0.021603722], "axis": "Horizontal", "enabled": true}
+  ]
+}

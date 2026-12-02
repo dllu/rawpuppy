@@ -74,7 +74,11 @@ fn main() -> Result<()> {
             if label == "semantic" && mask.is_none() {
                 continue;
             }
-            for (name, mode) in [("vertical", Mode::Vertical), ("both", Mode::Both)] {
+            for (name, mode) in [
+                ("vertical", Mode::Vertical),
+                ("horizontal", Mode::Horizontal),
+                ("both", Mode::Both),
+            ] {
                 let report = perspective::analyze(&preview, mask, &edits.geometry, mode)?;
                 std::fs::write(
                     out.join(format!("{label}-{name}.json")),

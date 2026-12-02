@@ -137,9 +137,9 @@ struct BoundsCache {
 }
 
 impl Framing {
-    pub(super) fn corrected_bounds(&mut self, image: &SensorImage, edits: &Edits) -> [f32; 4] {
+    fn transform(edits: &Edits) -> [f32; 11] {
         let g = &edits.geometry;
-        let transform = [
+        [
             g.yaw,
             g.pitch,
             g.rotation,
@@ -151,7 +151,34 @@ impl Framing {
             g.distortion[1],
             g.chromatic_aberration[0],
             g.chromatic_aberration[1],
-        ];
+        ]
+    }
+
+    pub(super) fn follow_full_crop(
+        &mut self,
+        image: &SensorImage,
+        previous: &Edits,
+        edits: &mut Edits,
+    ) {
+        let crop = previous.geometry.crop;
+        if previous.geometry.crop_aspect.is_some()
+            || edits.geometry.crop_aspect.is_some()
+            || edits.geometry.crop != crop
+            || (previous.lens == edits.lens && Self::transform(previous) == Self::transform(edits))
+        {
+            return;
+        }
+        let old_bounds = self.corrected_bounds(image, previous);
+        if crop == FULL_FRAME || crop == old_bounds {
+            let bounds = self.corrected_bounds(image, edits);
+            if bounds != old_bounds {
+                edits.geometry.crop = bounds;
+            }
+        }
+    }
+
+    pub(super) fn corrected_bounds(&mut self, image: &SensorImage, edits: &Edits) -> [f32; 4] {
+        let transform = Self::transform(edits);
         if let Some(cache) = &self.bounds
             && cache.transform == transform
             && cache.lens == edits.lens
@@ -478,7 +505,7 @@ impl Editor {
             &mut self.edits.geometry.pitch,
             -65.0..=65.0,
             -84.99..=84.99,
-            "Vertical",
+            "Pitch",
             "°",
         );
         linear_slider(
@@ -486,7 +513,7 @@ impl Editor {
             &mut self.edits.geometry.yaw,
             -65.0..=65.0,
             -84.99..=84.99,
-            "Horizontal",
+            "Yaw",
             "°",
         );
         linear_slider(
@@ -504,20 +531,6 @@ impl Editor {
             0.01..=32.,
             "Scale",
             "×",
-        );
-        slider(
-            ui,
-            &mut self.edits.geometry.shift[0],
-            -1.0..=1.0,
-            "Shift X",
-            "",
-        );
-        slider(
-            ui,
-            &mut self.edits.geometry.shift[1],
-            -1.0..=1.0,
-            "Shift Y",
-            "",
         );
         #[cfg(feature = "sam3")]
         ui.checkbox(&mut self.perspective_mask, "Architecture mask (SAM 3)");
@@ -637,12 +650,18 @@ impl Editor {
     }
 
     fn perspective_controls(&mut self, ui: &mut egui::Ui, image: &SensorImage) {
+        use crate::perspective::Mode;
+        let manual = self.tool == Tool::Perspective && !self.edits.geometry.guides.is_empty();
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Auto vertical").clicked() {
-                self.auto_perspective(crate::perspective::Mode::Vertical);
-            }
-            if ui.button("Auto both").clicked() {
-                self.auto_perspective(crate::perspective::Mode::Both);
+            for (mode, axis) in [
+                (Mode::Vertical, "vertical"),
+                (Mode::Horizontal, "horizontal"),
+                (Mode::Both, "both"),
+            ] {
+                let action = if manual { "Apply" } else { "Auto" };
+                if ui.button(format!("{action} {axis}")).clicked() {
+                    self.start_perspective(mode, manual, true);
+                }
             }
         });
         ui.horizontal(|ui| {
@@ -687,14 +706,6 @@ impl Editor {
                     self.remove_guide(index);
                 }
             }
-            ui.horizontal(|ui| {
-                if ui.button("Apply vertical").clicked() {
-                    self.start_perspective(crate::perspective::Mode::Vertical, true, true);
-                }
-                if ui.button("Apply both").clicked() {
-                    self.start_perspective(crate::perspective::Mode::Both, true, true);
-                }
-            });
         }
         egui::CollapsingHeader::new("Camera geometry")
             .show_unindented(ui, |ui| self.camera_controls(ui, image));

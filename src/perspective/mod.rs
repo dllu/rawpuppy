@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 mod camera;
 mod edges;
+mod pose;
 mod solve;
 pub use camera::{camera_for_image, camera_fov};
 use edges::extract;
@@ -27,6 +28,7 @@ pub use solve::{fit_guides, fit_segments};
 pub enum Mode {
     #[default]
     Vertical,
+    Horizontal,
     Both,
 }
 

@@ -554,3 +554,37 @@ fn crop_handle_can_recover_pixels_and_extend_into_transparent_padding() {
     assert_eq!(pipeline.sample([0.5, 0.01])[3], 0.);
     assert_eq!(pipeline.sample([0.5, 0.04])[3], 1.);
 }
+
+#[test]
+fn full_crop_follows_manual_pose_and_curved_lens_edges() {
+    let (mut app, _, _) = editor();
+    let image = app.image.as_ref().unwrap();
+    let mut previous = app.edits.clone();
+    app.edits.geometry.distortion = [0.17, -0.04];
+    app.framing
+        .follow_full_crop(image, &previous, &mut app.edits);
+    let expected = crate::geometry::Geometry::for_image(image, &app.edits)
+        .unwrap()
+        .corrected_bounds()
+        .unwrap();
+    assert_ne!(expected, crate::geometry::FULL_FRAME);
+    assert_eq!(app.edits.geometry.crop, expected);
+    previous = app.edits.clone();
+    app.edits.geometry.yaw = 19.;
+    app.framing
+        .follow_full_crop(image, &previous, &mut app.edits);
+    let rotated = crate::geometry::Geometry::for_image(image, &app.edits)
+        .unwrap()
+        .corrected_bounds()
+        .unwrap();
+    assert_ne!(rotated, expected);
+    assert_eq!(app.edits.geometry.crop, rotated);
+
+    // A photometric lens edit must not reframe a saved original-frame crop.
+    app.edits.geometry.crop = crate::geometry::FULL_FRAME;
+    previous = app.edits.clone();
+    app.edits.lens.vignette = !previous.lens.vignette;
+    app.framing
+        .follow_full_crop(image, &previous, &mut app.edits);
+    assert_eq!(app.edits.geometry.crop, previous.geometry.crop);
+}

@@ -110,6 +110,102 @@ fn two_guides_per_axis_rectify_an_independent_camera_and_ignore_excluded_lines()
 }
 
 #[test]
+fn single_axis_modes_fit_roll_and_keep_the_other_camera_angle() {
+    let size = [600, 800];
+    let truth = GeometryEdits {
+        yaw: -19.,
+        pitch: 16.,
+        rotation: 7.,
+        ..Default::default()
+    };
+    let camera = Geometry::compile(&truth, size[0], size[1]).unwrap();
+    for (axis, mode) in [
+        (GuideAxis::Vertical, Mode::Vertical),
+        (GuideAxis::Horizontal, Mode::Horizontal),
+    ] {
+        let mut base = truth.clone();
+        base.rotation = -2.;
+        if mode == Mode::Vertical {
+            base.pitch = 0.;
+        } else {
+            base.yaw = 0.;
+        }
+        let guides = [0.15, 0.32, 0.48, 0.66, 0.83].map(|t| {
+            let points = if mode == Mode::Vertical {
+                [[t, 0.2], [t, 0.8]]
+            } else {
+                [[0.2, t], [0.8, t]]
+            };
+            let [start, end] = points.map(|p| camera.map(p, 1).unwrap());
+            PerspectiveGuide {
+                start,
+                end,
+                axis,
+                enabled: true,
+            }
+        });
+        let manual = perspective::fit_guides(&guides, size, &base, mode).unwrap();
+        let auto = perspective::fit_segments(manual.segments.clone(), size, &base, mode).unwrap();
+        for report in [manual, auto] {
+            let g = report
+                .solution
+                .unwrap_or_else(|| panic!("{}", report.reason));
+            assert!((g.pitch - truth.pitch).abs() < 0.001 && (g.yaw - truth.yaw).abs() < 0.001);
+            assert!((g.rotation - truth.rotation).abs() < 0.001);
+            if mode == Mode::Vertical {
+                assert_eq!(g.yaw, base.yaw);
+            } else {
+                assert_eq!(g.pitch, base.pitch);
+            }
+        }
+    }
+}
+
+// Measure the rendered endpoints independently of the solver's plane normals.
+fn axis_error(
+    forward: color::Matrix,
+    size: [usize; 2],
+    axis: GuideAxis,
+    line: [[f32; 2]; 2],
+) -> f32 {
+    let [a, b] = line.map(|p| {
+        let q = color::apply(forward, [p[0], p[1], 1.]);
+        assert!(q[2] > 0.);
+        [size[0] as f32 * q[0] / q[2], size[1] as f32 * q[1] / q[2]]
+    });
+    let (dx, dy) = ((b[0] - a[0]).abs(), (b[1] - a[1]).abs());
+    match axis {
+        GuideAxis::Vertical => dx.atan2(dy),
+        GuideAxis::Horizontal => dy.atan2(dx),
+    }
+    .to_degrees()
+}
+
+#[test]
+fn courtyard_manual_guides_share_the_rotation_at_the_saved_focal_length() {
+    // DSCF0374 previously left the selected long horizontal leaning 1.71°
+    // and the worst enabled guide 2.17° from the requested axis.
+    let base: GeometryEdits =
+        serde_json::from_str(include_str!("data/courtyard-guides.json")).unwrap();
+    let [width, height] = [11648, 8736];
+    let report = perspective::fit_guides(&base.guides, [width, height], &base, Mode::Both).unwrap();
+    let g = report
+        .solution
+        .unwrap_or_else(|| panic!("{}", report.reason));
+    assert_eq!(g.field_of_view, base.field_of_view);
+    let forward = color::inverse(Geometry::compile(&g, width, height).unwrap().homography).unwrap();
+    let errors: Vec<_> = base
+        .guides
+        .iter()
+        .map(|line| axis_error(forward, [width, height], line.axis, [line.start, line.end]))
+        .collect();
+    let worst = errors.iter().copied().fold(0., f32::max);
+    let selected = *errors.last().unwrap();
+    assert!((report.residual_degrees.unwrap() - f64::from(worst)).abs() < 0.001);
+    assert!(worst < 1. && selected < 0.3, "{errors:?}");
+}
+
+#[test]
 fn largest_crop_retains_full_identity_and_approaches_the_rotated_square_optimum() {
     let image = SensorImage::from_rgb(32, 32, vec![0.2; 32 * 32 * 3]).unwrap();
     let mut edits = Edits::default();
@@ -238,12 +334,64 @@ fn applied_perspective_and_auto_fit_can_crop_outside_the_original_frame() {
     assert!(rendered.pixels.iter().all(|p| p[3] == 1.));
 }
 
+fn london_raw_path() -> std::path::PathBuf {
+    std::env::var_os("RAWPUPPY_TEST_LONDON")
+        .unwrap_or_else(|| ".local-fixtures/DSCF0027.raf".into())
+        .into()
+}
+
+#[test]
+#[ignore = "uses the local DSCF0027 RAF, or RAWPUPPY_TEST_LONDON"]
+fn london_auto_modes_follow_the_readme_facade() {
+    use rawpuppy::render::{Backend, Renderer};
+    use std::sync::Arc;
+
+    let path = london_raw_path();
+    let image = Arc::new(SensorImage::open(&path).unwrap());
+    let size = [image.metadata.width, image.metadata.height];
+    let edits = Edits::for_image(&image);
+    let mut renderer = Renderer::new(Backend::Auto);
+    renderer.set_document(path);
+    let preview = perspective::preview(&mut renderer, image, &edits).unwrap();
+    let readme: Edits =
+        serde_json::from_str(include_str!("../docs/images/standard-london-after.json")).unwrap();
+    let reference = Geometry::compile(&readme.geometry, size[0], size[1]).unwrap();
+    for mode in [Mode::Vertical, Mode::Horizontal, Mode::Both] {
+        let report = perspective::analyze(&preview, None, &edits.geometry, mode).unwrap();
+        let g = report
+            .solution
+            .unwrap_or_else(|| panic!("{mode:?}: {}", report.reason));
+        let forward =
+            color::inverse(Geometry::compile(&g, size[0], size[1]).unwrap().homography).unwrap();
+        // Transport axes near the top, bottom and both sides of the facade
+        // from the published crop back into the lens-corrected source.
+        for (axis, a, b) in [
+            (GuideAxis::Horizontal, [0.18, 0.22], [0.82, 0.22]),
+            (GuideAxis::Horizontal, [0.18, 0.58], [0.82, 0.58]),
+            (GuideAxis::Vertical, [0.18, 0.15], [0.18, 0.65]),
+            (GuideAxis::Vertical, [0.82, 0.15], [0.82, 0.65]),
+        ] {
+            if matches!(
+                (axis, mode),
+                (GuideAxis::Vertical, Mode::Horizontal) | (GuideAxis::Horizontal, Mode::Vertical)
+            ) {
+                continue;
+            }
+            let line = [a, b].map(|p| reference.map(p, 1).unwrap());
+            let error = axis_error(forward, size, axis, line);
+            let tolerance = if mode == Mode::Horizontal { 1. } else { 0.5 };
+            assert!(
+                error < tolerance,
+                "{mode:?} diverged {error:.3}° from the README {axis:?}"
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "uses the local DSCF0027 RAF, or RAWPUPPY_TEST_LONDON"]
 fn london_roof_is_reachable_above_the_original_frame() {
-    let path = std::env::var_os("RAWPUPPY_TEST_LONDON")
-        .unwrap_or_else(|| ".local-fixtures/DSCF0027.raf".into());
-    let image = SensorImage::open(path.as_ref()).unwrap();
+    let image = SensorImage::open(&london_raw_path()).unwrap();
     let previous = Edits::for_image(&image);
     // Preserve the reported pose so this test isolates the crop from detection.
     let mut geometry = GeometryEdits {

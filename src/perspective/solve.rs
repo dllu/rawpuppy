@@ -1,7 +1,8 @@
 //! Vanishing direction consensus and constrained pinhole rectification.
-use super::{Mode, Report, Segment};
+use super::{Mode, Report, Segment, pose};
 use crate::edits::{GeometryEdits, GuideAxis, PerspectiveGuide};
 use anyhow::{Result, ensure};
+use glam::{DMat3, DQuat, DVec3, EulerRot};
 
 /// Fit verified source-image edges. Kept separate from raster extraction for
 /// independent camera/line regression tests and reviewable diagnostics.
@@ -81,145 +82,145 @@ fn fit(
     if manual {
         report.mask_provider = "manual".into();
     }
-    let vertical: Vec<_> = labels.as_ref().map(|(v, _)| v.clone()).unwrap_or_else(|| {
-        report
-            .segments
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| {
-                let d = s.vector();
-                (d[1].abs() > d[0].abs() * 1.3).then_some(i)
-            })
-            .collect()
-    });
-    let Some(v) = (if manual {
-        trusted(&report.segments, &vertical, None)
-    } else {
-        consensus(&report.segments, &vertical, true, analysis_size[0], None)
-    }) else {
-        if manual {
-            report.reason = "Draw or enable at least two separated vertical guides".into();
-        }
-        return Ok(report);
-    };
-    report.vertical_vanishing_point = Some(v.point);
-    report.vertical_inliers = v.inliers.clone();
-    let aspect = analysis_size[1] as f64 / analysis_size[0] as f64;
-    if !manual && v.point[2].abs() > 1e-8 && (v.point[1] / v.point[2]).abs() < aspect * 0.6 {
-        report.reason="The apparent verticals converge inside the photograph; they may be roof beams or other receding structures".into();
-        return Ok(report);
-    }
     let f = 0.5 / (f64::from(geometry.field_of_view).to_radians() * 0.5).tan();
-    let mut y = ray(v.point, f);
-    if y[1] < 0. {
-        y = y.map(|x| -x);
-    }
-    let mut x = normalize([
-        y[1].hypot(y[2]),
-        -y[0] * y[1] / y[1].hypot(y[2]),
-        -y[0] * y[2] / y[1].hypot(y[2]),
-    ]);
-    if mode == Mode::Both {
-        // A façade's horizontal direction is selected after removing the
-        // vertical tilt. Receding roads and sloping roofs cannot vote as vertical.
-        let horizontal: Vec<_> = labels.as_ref().map(|(_, h)| h.clone()).unwrap_or_else(|| {
-            report
-                .segments
-                .iter()
-                .enumerate()
-                .filter_map(|(i, s)| {
-                    let project = |p: [f64; 2]| {
-                        let p = [p[0] / f, p[1] / f, 1.];
-                        let z = cross(x, y);
-                        let depth = dot(z, p);
-                        [dot(x, p) / depth, dot(y, p) / depth]
-                    };
-                    let a = project(s.start);
-                    let b = project(s.end);
-                    let d = [b[0] - a[0], b[1] - a[1]];
-                    (d[0].abs() > d[1].abs() * 1.3).then_some(i)
-                })
-                .collect()
-        });
-        let horizon = [y[0] / f, y[1] / f, y[2]];
-        let Some(h) = (if manual {
-            trusted(&report.segments, &horizontal, Some(horizon))
+    let aspect = analysis_size[1] as f64 / analysis_size[0] as f64;
+    let fixed_yaw = f64::from(geometry.yaw).to_radians();
+    let fixed_pitch = f64::from(geometry.pitch).to_radians();
+    let mut initial = match mode {
+        Mode::Vertical => DQuat::from_rotation_y(fixed_yaw),
+        Mode::Horizontal => DQuat::from_rotation_x(fixed_pitch),
+        Mode::Both => DQuat::IDENTITY,
+    };
+    let mut lines = Vec::new();
+    for vertical in [true, false] {
+        if (vertical && mode == Mode::Horizontal) || (!vertical && mode == Mode::Vertical) {
+            continue;
+        }
+        let axis = if vertical { "vertical" } else { "horizontal" };
+        let evidence = if let Some((v, h)) = &labels {
+            trusted(&report.segments, if vertical { v } else { h })
         } else {
-            consensus(
+            detected_family(
                 &report.segments,
-                &horizontal,
-                false,
                 analysis_size[0],
-                Some(horizon),
+                f,
+                vertical,
+                mode,
+                initial,
             )
-        }) else {
-            report.reason = "Vertical evidence found, but no unambiguous horizontal façade direction; try Auto vertical".into();
+        };
+        let Some(family) = evidence else {
+            report.reason = if manual {
+                format!("Draw or enable at least two separated {axis} guides")
+            } else {
+                format!("No unambiguous, spatially separated {axis} direction")
+            };
             return Ok(report);
         };
-        report.horizontal_vanishing_point = Some(h.point);
-        report.horizontal_inliers = h.inliers.clone();
-        x = ray(h.point, f);
-        if x[0] < 0. {
-            x = x.map(|a| -a);
+        let [u, v, w] = family.point;
+        let mut ray = DVec3::new(u / f, v / f, w).normalize();
+        if vertical {
+            report.vertical_vanishing_point = Some(family.point);
+            report.vertical_inliers = family.inliers.clone();
+            if !manual && w.abs() > 1e-8 && (v / w).abs() < aspect * 0.6 {
+                report.reason = "The apparent verticals converge inside the photograph; they may be receding structures".into();
+                return Ok(report);
+            }
+            if ray.y < 0. {
+                ray = -ray;
+            }
+            let yaw = if mode == Mode::Vertical {
+                fixed_yaw
+            } else {
+                0.
+            };
+            let up = DQuat::from_rotation_y(-yaw) * ray;
+            initial = DQuat::from_euler(
+                EulerRot::YXZ,
+                yaw,
+                up.z.atan2(up.y),
+                (-up.x).clamp(-1., 1.).asin(),
+            );
+        } else {
+            report.horizontal_vanishing_point = Some(family.point);
+            report.horizontal_inliers = family.inliers.clone();
+            if ray.x < 0. {
+                ray = -ray;
+            }
+            if mode == Mode::Horizontal {
+                let roll = (ray.y / fixed_pitch.cos()).clamp(-1., 1.).asin();
+                let yaw =
+                    (-ray.z).atan2(ray.x) + (fixed_pitch.sin() * roll.sin()).atan2(roll.cos());
+                initial = DQuat::from_euler(EulerRot::YXZ, yaw, fixed_pitch, roll);
+            } else {
+                let up = initial * DVec3::Y;
+                let Some(forward) = ray.cross(up).try_normalize() else {
+                    report.reason = "The guides describe only one direction".into();
+                    return Ok(report);
+                };
+                initial = DQuat::from_mat3(&DMat3::from_cols(up.cross(forward), up, forward));
+            }
         }
-        let orthogonality = dot(x, y);
-        if orthogonality.abs() > 0.06 {
-            report.reason =
-                "Horizontal and vertical directions do not fit one orthogonal pinhole camera"
-                    .into();
-            return Ok(report);
+        for i in family.inliers {
+            let s = &report.segments[i];
+            let weight = if manual {
+                s.weight()
+            } else {
+                detection_weight(s, family.point, analysis_size[0])
+            };
+            lines.push(pose::Line::new(s, f, vertical, weight));
         }
-        x = normalize(std::array::from_fn(|i| x[i] - orthogonality * y[i]));
     }
-    let z = cross(x, y);
-    let pitch = (-z[1]).asin().to_degrees();
-    let yaw = z[0].atan2(z[2]).to_degrees();
-    let rotation = x[1].atan2(y[1]).to_degrees();
+    let rotation = pose::fit(&lines, mode, initial, manual);
+    let (yaw, pitch, roll) = rotation.to_euler(EulerRot::YXZ);
+    let (yaw, pitch, roll) = (yaw.to_degrees(), pitch.to_degrees(), roll.to_degrees());
     let limit = if manual { 84. } else { 55. };
-    if z[2] <= 0.
-        || pitch.abs() > limit
-        || yaw.abs() > limit
-        || rotation.abs() > if manual { 84. } else { 30. }
+    if !rotation.is_finite()
+        || (rotation * DVec3::Z).z <= 0.
+        || mode != Mode::Horizontal && pitch.abs() > limit
+        || mode != Mode::Vertical && yaw.abs() > limit
+        || roll.abs() > if manual { 84. } else { 30. }
     {
-        report.reason =
-            "The estimated camera pose is too extreme for a reliable automatic correction".into();
+        report.reason = "The estimated camera pose is too extreme for a reliable correction".into();
+        return Ok(report);
+    }
+    let residual = pose::reported_error(&lines, rotation, manual);
+    let statistic = if manual {
+        "worst guide error"
+    } else {
+        "90th-percentile error"
+    };
+    report.residual_degrees = Some(residual);
+    if !residual.is_finite() || residual > if manual { 2. } else { 1. } {
+        report.reason = format!("Inconsistent directions · {statistic} {residual:.2}°");
         return Ok(report);
     }
     let mut solution = geometry.clone();
-    solution.pitch = pitch as f32;
-    solution.yaw = yaw as f32;
-    solution.rotation = rotation as f32;
-    // Keep the photograph's original center centered after the camera rotation.
-    // This translation is folded into the existing backward homography.
-    solution.shift = [
-        (f * x[2] / z[2] * f64::from(geometry.scale)) as f32,
-        (f * y[2] / z[2] / aspect * f64::from(geometry.scale)) as f32,
-    ];
-    let residual =
-        corrected_residual(&report.segments, &v.inliers, x, y, z, f, true).max(corrected_residual(
-            &report.segments,
-            &report.horizontal_inliers,
-            x,
-            y,
-            z,
-            f,
-            false,
-        ));
-    report.residual_degrees = Some(residual);
-    if !residual.is_finite() || residual > if manual { 2. } else { 1. } {
-        report.reason = "The fitted correction leaves inconsistent architectural lines".into();
-        return Ok(report);
+    if mode != Mode::Horizontal {
+        solution.pitch = pitch as f32;
     }
-    report.reason = format!(
-        "{} vertical{} straight edges agree; residual {:.2}°",
-        v.inliers.len(),
-        if report.horizontal_inliers.is_empty() {
-            String::new()
-        } else {
-            format!(", {} horizontal", report.horizontal_inliers.len())
-        },
-        residual
-    );
+    if mode != Mode::Vertical {
+        solution.yaw = yaw as f32;
+    }
+    solution.rotation = roll as f32;
+    let vp = |axis: DVec3| {
+        let dir = rotation * axis;
+        DVec3::new(f * dir.x, f * dir.y, dir.z)
+            .normalize()
+            .to_array()
+    };
+    report.vertical_vanishing_point = report.vertical_vanishing_point.map(|_| vp(DVec3::Y));
+    report.horizontal_vanishing_point = report.horizontal_vanishing_point.map(|_| vp(DVec3::X));
+    let counts = [
+        (report.vertical_inliers.len(), "vertical"),
+        (report.horizontal_inliers.len(), "horizontal"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n != 0)
+    .map(|(n, axis)| format!("{n} {axis}"))
+    .collect::<Vec<_>>()
+    .join(", ");
+    report.reason = format!("{counts} · {statistic} {residual:.2}°");
     report.solution = Some(solution);
     Ok(report)
 }
@@ -229,11 +230,39 @@ struct Consensus {
     inliers: Vec<usize>,
 }
 
-fn trusted(
+fn detected_family(
     segments: &[Segment],
-    indices: &[usize],
-    constraint: Option<[f64; 3]>,
+    width: usize,
+    f: f64,
+    vertical: bool,
+    mode: Mode,
+    initial: DQuat,
 ) -> Option<Consensus> {
+    // Classify candidates in the view with the locked angle applied, or
+    // with the initial vertical correction when looking for the second axis.
+    let inverse = initial.inverse();
+    let candidates: Vec<_> = segments
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let [a, b, c] = s.plane();
+            let n = inverse * DVec3::new(f * a, f * b, c);
+            let (major, minor) = if vertical { (n.x, n.y) } else { (n.y, n.x) };
+            (major.abs() > minor.abs() * 1.3).then_some(i)
+        })
+        .collect();
+    let find = |constraint| consensus(segments, &candidates, vertical, width, constraint);
+    // The horizon can disambiguate competing façade families during
+    // detection. Both line families can subsequently move the fitted horizon.
+    if !vertical && mode == Mode::Both {
+        let up = initial * DVec3::Y;
+        find(Some([up.x / f, up.y / f, up.z])).or_else(|| find(None))
+    } else {
+        find(None)
+    }
+}
+
+fn trusted(segments: &[Segment], indices: &[usize]) -> Option<Consensus> {
     if indices.len() < 2 {
         return None;
     }
@@ -256,21 +285,7 @@ fn trusted(
     if !independent {
         return None;
     }
-    let point = if let Some(constraint) = constraint {
-        let normal = normalize(constraint);
-        let u = normalize(cross(normal, [0., 0., 1.]));
-        let v = cross(normal, u);
-        let apply = |p| std::array::from_fn(|i| dot(matrix[i], p));
-        let a = dot(u, apply(u));
-        let b = dot(u, apply(v));
-        let c = dot(v, apply(v));
-        let angle = 0.5 * (2. * b).atan2(a - c);
-        normalize(std::array::from_fn(|i| {
-            -angle.sin() * u[i] + angle.cos() * v[i]
-        }))
-    } else {
-        smallest_eigenvector(matrix)
-    };
+    let point = smallest_eigenvector(matrix);
     point.iter().all(|v| v.is_finite()).then(|| Consensus {
         point,
         inliers: indices.to_vec(),
@@ -371,16 +386,7 @@ fn consensus(
             let p = s.plane();
             let m = s.midpoint();
             let d = (point[0] - m[0] * point[2]).hypot(point[1] - m[1] * point[2]);
-            // Propagate TLS position uncertainty to angular uncertainty, with
-            // a systematic floor for blur/correlated texture. Robust IRLS keeps
-            // mildly bent boundaries and inaccurate short frames from steering
-            // a precise global direction even after they pass coarse consensus.
-            let pixels = s.length() * width as f64;
-            let variance = 12. * s.straightness.max(0.15).powi(2) / pixels.powi(3)
-                + 0.08_f64.to_radians().powi(2);
-            let robust_scale = (2.5 * variance.sqrt()).max(0.15_f64.to_radians());
-            let robust = 1. / (1. + (error(s, point) / robust_scale).powi(2));
-            let weight = robust / variance / d.max(0.1).powi(2);
+            let weight = detection_weight(s, point, width) / d.max(0.1).powi(2);
             for r in 0..3 {
                 for c in 0..3 {
                     matrix[r][c] += weight * p[r] * p[c];
@@ -460,9 +466,6 @@ fn smallest_eigenvector(mut a: [[f64; 3]; 3]) -> [f64; 3] {
     let i = (0..3).min_by(|&i, &j| a[i][i].total_cmp(&a[j][j])).unwrap();
     normalize([v[0][i], v[1][i], v[2][i]])
 }
-fn ray(p: [f64; 3], f: f64) -> [f64; 3] {
-    normalize([p[0] / f, p[1] / f, p[2]])
-}
 fn normalize(p: [f64; 3]) -> [f64; 3] {
     let n = dot(p, p).sqrt();
     p.map(|x| x / n)
@@ -477,36 +480,12 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
         a[0] * b[1] - a[1] * b[0],
     ]
 }
-fn corrected_residual(
-    segments: &[Segment],
-    inliers: &[usize],
-    x: [f64; 3],
-    y: [f64; 3],
-    z: [f64; 3],
-    f: f64,
-    vertical: bool,
-) -> f64 {
-    let mut angles: Vec<_> = inliers
-        .iter()
-        .map(|&i| {
-            let project = |p: [f64; 2]| {
-                let p = [p[0] / f, p[1] / f, 1.];
-                let d = dot(z, p);
-                [dot(x, p) / d, dot(y, p) / d]
-            };
-            let a = project(segments[i].start);
-            let b = project(segments[i].end);
-            let d = [b[0] - a[0], b[1] - a[1]];
-            if vertical {
-                d[0].abs().atan2(d[1].abs()).to_degrees()
-            } else {
-                d[1].abs().atan2(d[0].abs()).to_degrees()
-            }
-        })
-        .collect();
-    if angles.is_empty() {
-        return 0.;
-    }
-    angles.sort_unstable_by(f64::total_cmp);
-    angles[(angles.len() * 9 / 10).min(angles.len() - 1)]
+
+/// Inverse angular variance with a Cauchy discount for noisy detected edges.
+fn detection_weight(s: &Segment, point: [f64; 3], width: usize) -> f64 {
+    let pixels = s.length() * width as f64;
+    let variance =
+        12. * s.straightness.max(0.15).powi(2) / pixels.powi(3) + 0.08_f64.to_radians().powi(2);
+    let robust_scale = (2.5 * variance.sqrt()).max(0.15_f64.to_radians());
+    1. / (variance * (1. + (error(s, point) / robust_scale).powi(2)))
 }

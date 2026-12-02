@@ -172,9 +172,6 @@ impl Editor {
             self.changed();
         }
     }
-    pub(super) fn auto_perspective(&mut self, mode: crate::perspective::Mode) {
-        self.start_perspective(mode, false, true);
-    }
     pub(super) fn start_perspective(
         &mut self,
         mode: crate::perspective::Mode,

@@ -180,7 +180,7 @@ pub struct GeometryEdits {
     /// x, y, width, height in corrected coordinates, in units of the original frame.
     pub crop: [f32; 4],
     pub scale: f32,
-    /// Translation in the corrected canvas, composed into the pinhole map.
+    /// Canvas translation from older recipes. New edits frame the photo with crop.
     #[serde(skip_serializing_if = "zero_shift")]
     pub shift: [f32; 2],
     /// Camera calibration and editable evidence; the derived FOV drives rendering.

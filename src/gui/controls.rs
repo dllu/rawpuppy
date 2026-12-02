@@ -640,6 +640,9 @@ impl Editor {
                     }
                 }
                 if previous != self.edits {
+                    if let Some(image) = &source_image {
+                        self.framing.follow_full_crop(image, &previous, &mut self.edits);
+                    }
                     if ui.input(|i| i.pointer.primary_down()) {
                         self.history.begin_gesture(previous);
                         self.changed();

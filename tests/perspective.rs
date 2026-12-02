@@ -81,12 +81,7 @@ fn recovers_tilt_and_roll_with_infinite_horizontal_vanishing_point() {
         "{solution:?}"
     );
     assert!(solution.yaw.abs() < 1e-6);
-    let geometry = Geometry::compile(solution, 800, 640).unwrap();
-    let center = geometry.map([0.5, 0.5], 1).unwrap();
-    assert!(
-        (center[0] - 0.5).abs() < 1e-6 && (center[1] - 0.5).abs() < 1e-6,
-        "Center moved: {center:?}"
-    );
+    assert_eq!(solution.shift, [0.; 2]);
 }
 #[test]
 fn recovers_a_two_axis_pinhole_camera_and_handles_portrait_coordinates() {

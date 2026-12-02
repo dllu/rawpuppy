@@ -123,12 +123,15 @@ impl Editor {
             self.finish_edit_gesture();
             let previous = self.edits.clone();
             if self.tool == Tool::Straighten {
-                let m = &self.image.as_ref().unwrap().metadata;
+                let image = self.image.as_ref().unwrap();
+                let m = &image.metadata;
                 if let Some(angle) =
                     crate::geometry::level_angle(line[0], line[1], m.height as f32 / m.width as f32)
                 {
                     self.edits.geometry.rotation =
                         crate::geometry::wrap_rotation(self.edits.geometry.rotation + angle);
+                    self.framing
+                        .follow_full_crop(image, &previous, &mut self.edits);
                 }
             } else {
                 let crop = self.edits.geometry.crop;
