@@ -127,3 +127,47 @@ fn joint_model_tracks_phase_clipping_hot_pixels_and_iso() {
         assert_eq!(source.data[16 * 35 + 16], 1.);
     }
 }
+
+#[test]
+#[ignore = "requires the installed AI reconstruction runtime and DINO backbone"]
+fn original_luma_is_lazy_and_slider_changes_reuse_the_resident_source() {
+    let (w, h) = (39, 35);
+    let mut source = sensor("GBRG", w, h, [0.18; 3]);
+    source.raw_integer = true;
+    source.data[18 * w + 18] = 1.;
+    let source = Arc::new(source);
+    let mut renderer = Renderer::new(Backend::Cpu);
+    let mut edits = Edits::default();
+    edits.tone.mapper = rawpuppy::edits::ToneMapper::Linear;
+    edits.scene.calibration = [1.15, 0.95, 0.8];
+    edits.geometry.chromatic_aberration = [0.004, -0.003];
+    let base = renderer.prepare_source(source.clone(), &edits).unwrap();
+    assert_eq!(base.data.len(), 3 * w * h + (w * h).div_ceil(4));
+    let baseline = renderer.render(source.clone(), &edits, None).unwrap();
+    edits.raw.original_luma_percent = 100.;
+    let full = renderer.prepare_source(source.clone(), &edits).unwrap();
+    assert_eq!(&full.data[..base.data.len()], &base.data);
+    assert_eq!(full.data.len(), base.data.len() + w * h);
+    let restored = renderer.render(source.clone(), &edits, None).unwrap();
+    assert_ne!(restored.pixels, baseline.pixels);
+    for percent in [34., 0., 100.] {
+        edits.raw.original_luma_percent = percent;
+        let reused = renderer.prepare_source(source.clone(), &edits).unwrap();
+        assert!(Arc::ptr_eq(&full, &reused));
+        let frame = renderer.render(source.clone(), &edits, None).unwrap();
+        if percent == 0. {
+            assert_eq!(frame.pixels, baseline.pixels);
+        }
+        for ((out, a), b) in frame
+            .pixels
+            .iter()
+            .zip(&baseline.pixels)
+            .zip(&restored.pixels)
+        {
+            let delta = (b[1] - a[1]) * (percent / 100.);
+            for c in 0..3 {
+                assert!((out[c] - a[c] - delta).abs() < 2e-6);
+            }
+        }
+    }
+}

@@ -73,7 +73,7 @@ impl Editor {
             Module::Color => "Use this saturation for new photos.",
             Module::Detail => "Save sharpening and local contrast for new photos.",
             Module::Sensor => {
-                "Save the reconstruction preset, denoising ISO, hot-pixel correction and highlight recovery for new photos."
+                "Save the reconstruction preset, original luma blend, denoising ISO, hot-pixel correction and highlight recovery for new photos."
             }
         };
         let label = if matches!(module, Module::Color) {
@@ -87,12 +87,9 @@ impl Editor {
             if matches!(module, Module::Sensor)
                 && self.image.as_ref().is_some_and(|image| image.cfa.is_none())
             {
-                config.defaults.sensor.reconstruction_preset = self
-                    .preferences
-                    .config
-                    .defaults
-                    .sensor
-                    .reconstruction_preset;
+                let saved = &self.preferences.config.defaults.sensor;
+                config.defaults.sensor.reconstruction_preset = saved.reconstruction_preset;
+                config.defaults.sensor.original_luma_percent = saved.original_luma_percent;
             }
             match self.preferences.save(config) {
                 Ok(()) => self.status = format!("{} defaults saved for new photos", module.label()),

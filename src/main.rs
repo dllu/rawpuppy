@@ -75,6 +75,9 @@ enum Command {
         /// Override the camera ISO used for joint reconstruction.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         denoise_iso: Option<u32>,
+        /// Blend in the original Bayer luminance (0 to 100 percent).
+        #[arg(long)]
+        original_luma: Option<f32>,
     },
     /// Print the notices and licenses for the bundled Lensfun library and database.
     LensfunLicenses,
@@ -217,6 +220,7 @@ fn main() -> Result<()> {
             color_space,
             overwrite,
             denoise_iso,
+            original_luma,
             reconstruction,
         } => {
             let original = input.canonicalize()?;
@@ -238,6 +242,11 @@ fn main() -> Result<()> {
                 && let Some(preset) = reconstruction
             {
                 edits.raw.reconstruction_preset = preset;
+            }
+            if let Some(percent) = original_luma {
+                ensure!(image.cfa.is_some(), "Original luma requires a Bayer RAW");
+                edits.raw.original_luma_percent = percent;
+                edits.validate()?;
             }
             if denoise_iso.is_some() {
                 edits.raw.denoise_iso = denoise_iso;

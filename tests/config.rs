@@ -99,6 +99,7 @@ fn captured_defaults_exclude_photo_specific_edits_and_existing_sidecars_win() {
     edited.detail.sharpen_radius = Some(2.1);
     edited.raw.hot_pixels = true;
     edited.raw.reconstruction_preset = ReconstructionPreset::Quality;
+    edited.raw.original_luma_percent = 27.;
     for module in [Module::Light, Module::Color, Module::Detail, Module::Sensor] {
         defaults.capture(module, &edited);
     }
@@ -109,6 +110,7 @@ fn captured_defaults_exclude_photo_specific_edits_and_existing_sidecars_win() {
     assert_eq!(next.detail.sharpen, 0.3);
     assert_eq!(next.detail.sharpen_radius, Some(2.1));
     assert!(next.raw.hot_pixels);
+    assert_eq!(next.raw.original_luma_percent, 0.);
     assert_eq!(next.raw.reconstruction_preset, ReconstructionPreset::Fast);
     assert_eq!(next.geometry, baseline.geometry);
     assert_eq!(next.scene.calibration, baseline.scene.calibration);
@@ -132,6 +134,10 @@ fn captured_defaults_exclude_photo_specific_edits_and_existing_sidecars_win() {
     let mut integer_raw = image;
     integer_raw.raw_integer = true;
     integer_raw.cfa = Some(rawler::CFA::new("RGGB"));
+    assert_eq!(
+        defaults.for_image(&integer_raw).raw.original_luma_percent,
+        27.
+    );
     assert_eq!(
         defaults.for_image(&integer_raw).raw.reconstruction_preset,
         ReconstructionPreset::Quality

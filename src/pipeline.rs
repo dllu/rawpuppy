@@ -15,6 +15,7 @@ pub const MODULE_ORDER: &[&str] = &[
     "chromatic aberration / lens distortion / pinhole perspective / rotation / crop",
     "vignetting / graduated density / exposure",
     "color calibration",
+    "original Bayer luminance blend",
     "AgX",
     "clone and heal",
     "tone curve",
@@ -29,6 +30,7 @@ pub struct Pipeline<'a> {
     pub edits: &'a Edits,
     pub geometry: Geometry,
     pub calibration: Matrix,
+    pub(crate) luma_strength: f32,
     pub curve: Vec<f32>,
     pub gradient: [f32; 2],
     pub retouch_index: Vec<Vec<usize>>,
@@ -59,6 +61,14 @@ impl<'a> Pipeline<'a> {
         );
         let geometry = Geometry::for_image(source, edits)?;
         let calibration = crate::calibration::matrix(&source.metadata, &edits.scene)?;
+        let luma_strength = if source.luma_offset.is_some() && edits.raw.original_luma_percent > 0.
+        {
+            let neutral = source.metadata.as_shot.map(|v| 1. / v);
+            color::luminance(color::apply(calibration, neutral))
+                * (0.01 * edits.raw.original_luma_percent)
+        } else {
+            0.
+        };
         let (s, c) = edits.scene.graduated.angle.to_radians().sin_cos();
         let mut retouch_index = vec![Vec::new(); 64 * 64];
         for (i, brush) in edits.display.retouch.iter().enumerate() {
@@ -80,6 +90,7 @@ impl<'a> Pipeline<'a> {
             edits,
             geometry,
             calibration,
+            luma_strength,
             curve: color::curve_lut(&edits.display.curve, 4096),
             gradient: [s, c],
             retouch_index,
@@ -148,8 +159,18 @@ impl<'a> Pipeline<'a> {
             + grad.exposure * transition)
             .exp2()
             * camera_gain;
+        let mut working = color::apply(self.calibration, rgb);
+        if self.luma_strength != 0.
+            && let Some(offset) = self.source.luma_offset
+        {
+            let mut delta = self.luma_strength * self.source.luma_residual(p, offset);
+            if self.geometry.lens.channel_vignette && displaced_channels {
+                delta *= self.geometry.lens.lookup(r2, 1);
+            }
+            working = working.map(|v| v + delta);
+        }
         Some(SceneSample {
-            rgb: color::apply(self.calibration, rgb).map(|x| x * gain),
+            rgb: working.map(|x| x * gain),
             camera,
         })
     }

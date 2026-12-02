@@ -96,26 +96,29 @@ impl Renderer {
         let hot = edits.raw.hot_pixels;
         let preset = edits.raw.reconstruction_preset;
         let source = Arc::downgrade(&image);
-        if let Some(prepared) = &self.reconstructed
-            && prepared.original.ptr_eq(&source)
-            && prepared.hot == hot
-            && prepared.iso == iso
-            && prepared.preset == preset
-        {
-            return Ok(prepared.pixels.clone());
-        }
-        self.reconstructed = None;
-        let prepared = Arc::new(crate::corpus::reconstruct_with_progress(
-            &image, hot, iso, preset, progress,
-        )?);
-        self.reconstructed = Some(PreparedSource {
-            original: source,
-            hot,
-            iso,
-            preset,
-            pixels: prepared.clone(),
+        let cached = self.reconstructed.as_ref().is_some_and(|prepared| {
+            prepared.original.ptr_eq(&source)
+                && prepared.hot == hot
+                && prepared.iso == iso
+                && prepared.preset == preset
         });
-        Ok(prepared)
+        if !cached {
+            self.reconstructed = None;
+            let pixels =
+                crate::corpus::reconstruct_with_progress(&image, hot, iso, preset, progress)?;
+            self.reconstructed = Some(PreparedSource {
+                original: source,
+                hot,
+                iso,
+                preset,
+                pixels: Arc::new(pixels),
+            });
+        }
+        let pixels = &mut self.reconstructed.as_mut().unwrap().pixels;
+        if edits.raw.original_luma_percent > 0. && pixels.luma_offset.is_none() {
+            crate::original_luma::prepare(&image, Arc::make_mut(pixels), hot)?;
+        }
+        Ok(pixels.clone())
     }
     pub(crate) fn estimate_agx(
         &mut self,

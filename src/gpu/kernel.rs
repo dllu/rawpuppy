@@ -48,12 +48,28 @@ fn raw(input: &Array<f32>, d: &Array<u32>, x: i32, y: i32, c: u32) -> f32 {
 }
 
 #[cube]
-fn rgb_at(input: &Array<f32>, d: &Array<u32>, x: i32, y: i32) -> Pixel {
-    Pixel {
-        r: raw(input, d, x, y, 0),
-        g: raw(input, d, x, y, 1),
-        b: raw(input, d, x, y, 2),
-        a: 1.,
+fn sensor_at(
+    input: &Array<f32>,
+    d: &Array<u32>,
+    x: i32,
+    y: i32,
+    #[comptime] residual: bool,
+) -> Pixel {
+    if residual {
+        let i = reflect(y, d[1]) * d[0] + reflect(x, d[0]);
+        Pixel {
+            r: input[(d[33] + i) as usize],
+            g: 0.,
+            b: 0.,
+            a: 1.,
+        }
+    } else {
+        Pixel {
+            r: raw(input, d, x, y, 0),
+            g: raw(input, d, x, y, 1),
+            b: raw(input, d, x, y, 2),
+            a: 1.,
+        }
     }
 }
 
@@ -70,7 +86,7 @@ fn blend(a: Pixel, b: Pixel, t: f32) -> Pixel {
 // CubeCL expands primitive comparisons; RangeInclusive::contains is not part of its DSL.
 #[allow(clippy::manual_range_contains)]
 #[cube]
-fn sensor(input: &Array<f32>, d: &Array<u32>, u: f32, v: f32) -> Pixel {
+fn sensor(input: &Array<f32>, d: &Array<u32>, u: f32, v: f32, #[comptime] residual: bool) -> Pixel {
     if u < 0. || u > 1. || v < 0. || v > 1. {
         zero()
     } else {
@@ -92,10 +108,10 @@ fn sensor(input: &Array<f32>, d: &Array<u32>, u: f32, v: f32) -> Pixel {
         let iy = y.floor() as i32;
         let tx = x - ix as f32;
         let ty = y - iy as f32;
-        let a = rgb_at(input, d, ix, iy);
-        let b = rgb_at(input, d, ix + 1, iy);
-        let c = rgb_at(input, d, ix, iy + 1);
-        let e = rgb_at(input, d, ix + 1, iy + 1);
+        let a = sensor_at(input, d, ix, iy, residual);
+        let b = sensor_at(input, d, ix + 1, iy, residual);
+        let c = sensor_at(input, d, ix, iy + 1, residual);
+        let e = sensor_at(input, d, ix + 1, iy + 1, residual);
         blend(blend(a, b, tx), blend(c, e, tx), ty)
     }
 }
@@ -572,19 +588,19 @@ fn base(
     if map.a == 0. {
         zero()
     } else {
-        let mut rgb = sensor(input, d, map.r, map.g);
+        let mut rgb = sensor(input, d, map.r, map.g, false);
         let mut red_point = map;
         let mut blue_point = map;
 
         if p[25] != 0. || p[69] != 0. {
             red_point = geometry(p, u, v, 0);
-            let red = sensor(input, d, red_point.r, red_point.g);
+            let red = sensor(input, d, red_point.r, red_point.g, false);
             rgb.a *= red.a;
             rgb.r = red.r;
         }
         if p[26] != 0. || p[69] != 0. {
             blue_point = geometry(p, u, v, 2);
-            let blue = sensor(input, d, blue_point.r, blue_point.g);
+            let blue = sensor(input, d, blue_point.r, blue_point.g, false);
             rgb.a *= blue.a;
             rgb.b = blue.b;
         }
@@ -624,6 +640,15 @@ fn base(
                 b: (p[15] * rgb.r + p[16] * rgb.g + p[17] * rgb.b) * gain,
                 a: 1.,
             };
+            if p[37] != 0. {
+                let mut delta = sensor(input, d, map.r, map.g, true).r * p[37] * gain;
+                if p[68] == 2. && (p[69] != 0. || p[25] != 0. || p[26] != 0.) {
+                    delta *= lens_value(p, r2, 1);
+                }
+                calibrated.r += delta;
+                calibrated.g += delta;
+                calibrated.b += delta;
+            }
             if d[17] == 1 {
                 calibrated = tone(calibrated);
             } else if d[17] >= 2 {

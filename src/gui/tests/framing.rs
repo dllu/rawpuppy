@@ -94,6 +94,7 @@ fn before_and_after_request_the_same_reconstruction() {
     let (mut app, ctx, requests) = editor();
     app.edits.raw.reconstruction_preset = crate::edits::ReconstructionPreset::Quality;
     app.edits.raw.hot_pixels = true;
+    app.edits.raw.original_luma_percent = 32.;
     app.edits.raw.denoise_iso = Some(1600);
     app.edits.scene.exposure = 1.5;
     for (i, before) in [false, true, false].into_iter().enumerate() {

@@ -117,6 +117,7 @@ fn section_active(section: Section, edits: &Edits) -> bool {
         Section::Detail => !edits.detail.is_default(),
         Section::Sensor => {
             edits.raw.hot_pixels
+                || edits.raw.original_luma_percent > 0.
                 || edits.raw.denoise_iso.is_some()
                 || !edits.raw.reconstruction_preset.is_fast()
         }
@@ -281,6 +282,8 @@ impl Editor {
                                             ui.selectable_value(preset, ReconstructionPreset::Quality, "Quality")
                                                 .on_hover_text("Slower reconstruction for fine detail and large prints.");
                                         });
+                                        slider(ui, &mut self.edits.raw.original_luma_percent, 0. ..=100., "Original luma", "%")
+                                            .on_hover_text("Blend in fine detail and grain from the original sensor luminance. AI reconstruction supplies the color.");
                                         let camera_iso = source_image
                                             .as_ref()
                                             .and_then(|image| image.metadata.iso);

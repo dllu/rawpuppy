@@ -39,6 +39,7 @@ pub struct Metadata {
     pub lens_profile_error: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct SensorImage {
     pub metadata: Metadata,
     /// Row-major sensor/RGB values. Learned integer-RAW caches append packed
@@ -53,6 +54,8 @@ pub struct SensorImage {
     pub raw_integer: bool,
     /// Packed original clipping flags appended after a learned RGB allocation.
     pub(crate) clipping_offset: Option<usize>,
+    /// Optional plane of classical minus AI scene-linear luminance after the RGB and clip bits.
+    pub(crate) luma_offset: Option<usize>,
 }
 
 pub fn pixel_count(width: usize, height: usize, channels: usize) -> Result<usize> {
@@ -510,6 +513,7 @@ impl SensorImage {
             orientation: raw.orientation,
             raw_integer: matches!(&raw.data, RawImageData::Integer(_)),
             clipping_offset: None,
+            luma_offset: None,
         })
     }
 
@@ -589,6 +593,7 @@ impl SensorImage {
             orientation: Orientation::Normal,
             raw_integer: false,
             clipping_offset: None,
+            luma_offset: None,
         })
     }
 
@@ -776,6 +781,7 @@ impl SensorImage {
             orientation: Orientation::Normal,
             raw_integer: false,
             clipping_offset: None,
+            luma_offset: None,
         })
     }
 
@@ -913,6 +919,22 @@ impl SensorImage {
         } else {
             center
         }
+    }
+
+    /// Bilinear interpolation on the same sensor grid as the central (green) image sample.
+    pub(crate) fn luma_residual(&self, uv: [f32; 2], offset: usize) -> f32 {
+        let [x, y] = self.sensor_position(uv).expect("valid camera sample");
+        let ix = x.floor() as isize;
+        let iy = y.floor() as isize;
+        let tx = x - ix as f32;
+        let ty = y - iy as f32;
+        let at = |x, y| {
+            let x = Self::reflect(x, self.metadata.sensor_width);
+            let y = Self::reflect(y, self.metadata.sensor_height);
+            self.data[offset + y * self.metadata.sensor_width + x]
+        };
+        (at(ix, iy) * (1. - tx) + at(ix + 1, iy) * tx) * (1. - ty)
+            + (at(ix, iy + 1) * (1. - tx) + at(ix + 1, iy + 1) * tx) * ty
     }
 
     pub fn sample(&self, uv: [f32; 2], _e: &RawEdits) -> Option<[f32; 3]> {

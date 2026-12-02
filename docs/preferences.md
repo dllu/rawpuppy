@@ -36,6 +36,7 @@ local_contrast = 0.0
 
 [defaults.sensor]
 hot_pixels = false
+original_luma_percent = 0.0
 # Omit reconstruction_preset to use Fast.
 # reconstruction_preset = "quality"
 # Omit denoise_iso to follow the camera ISO.
@@ -46,8 +47,8 @@ hot_pixels = false
 
 **Save as default** in Light, Tone mapping, Detail and Sensor saves the
 corresponding values for future photos. Light saves exposure and vignetting;
-Tone mapping saves saturation. Detail saves sharpening amount, radius and local contrast. Sensor saves the reconstruction preset, hot-pixel
-correction, the denoising ISO override and the highlight recovery setting.
+Tone mapping saves saturation. Detail saves sharpening amount, radius and local contrast. Sensor saves the reconstruction preset, original luma percentage, hot-pixel
+correction, denoising ISO override and highlight recovery setting.
 Illuminant, channel calibration, geometry, graduated filters, retouch and generated
 fills remain photo-specific.
 

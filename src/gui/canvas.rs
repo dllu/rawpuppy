@@ -441,6 +441,7 @@ impl Editor {
                             raw: crate::edits::RawEdits {
                                 reconstruction_preset: self.edits.raw.reconstruction_preset,
                                 denoise_iso: self.edits.raw.denoise_iso,
+                                original_luma_percent: self.edits.raw.original_luma_percent,
                                 hot_pixels: self.edits.raw.hot_pixels,
                                 ..Default::default()
                             },

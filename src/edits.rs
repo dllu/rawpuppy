@@ -139,9 +139,16 @@ impl ReconstructionPreset {
     }
 }
 
+pub(crate) fn is_zero_percent(percent: &f32) -> bool {
+    *percent == 0.
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct RawEdits {
+    /// Percentage of undenoised Bayer luminance mixed into the AI reconstruction.
+    #[serde(skip_serializing_if = "is_zero_percent")]
+    pub original_luma_percent: f32,
     #[serde(skip_serializing_if = "ReconstructionPreset::is_fast")]
     pub reconstruction_preset: ReconstructionPreset,
     pub hot_pixels: bool,
@@ -472,6 +479,10 @@ impl Edits {
                 end.is_finite() && end > g.crop[axis]
             }),
             "Crop must be a finite, nonempty rectangle"
+        );
+        ensure!(
+            (0. ..=100.).contains(&self.raw.original_luma_percent),
+            "Original luma must be between 0 and 100 percent"
         );
         ensure!(
             self.raw.denoise_iso != Some(0),

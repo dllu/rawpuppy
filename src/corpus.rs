@@ -396,6 +396,7 @@ pub(crate) fn reconstruct_with_progress(
         orientation: source.orientation,
         raw_integer: source.raw_integer,
         clipping_offset: source.raw_integer.then_some(rgb),
+        luma_offset: None,
     })
 }
 

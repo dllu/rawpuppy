@@ -341,7 +341,7 @@ impl ShaderArguments {
             s.graduated.center[1],
             s.graduated.width,
             edits.tone.saturation,
-            0.,
+            pipeline.luma_strength,
             display.split_strength,
         ]);
         params.extend(display.shadows);
@@ -451,6 +451,7 @@ impl ShaderArguments {
             u32::try_from(layers.len())?,
             metadata_offset,
             agx_offset,
+            u32::try_from(image.luma_offset.unwrap_or(0))?,
         ]);
         ensure!(
             params.len() * 4 <= max_bytes,

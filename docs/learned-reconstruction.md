@@ -41,6 +41,12 @@ Setup provisions a private Python 3.12 environment, verifies both restoration ch
 
 The installer prints the backend for each preset. A cache miss also reports the preset and backend in the CLI. The Rust `--backend` option controls the downstream photo compositor.
 
+## Original luma
+
+Use **Sensor → Original luma** to bring back fine detail and grain from the Bayer samples. At **0%** (the default), Rawpuppy uses the AI reconstruction and skips the classical demosaic. At **100%**, it applies the full difference between the undenoised and AI luminance. Intermediate values mix linearly before tone mapping. The AI reconstruction supplies the color at every setting.
+
+The first positive value prepares a single full-resolution luminance plane for the current reconstruction. Moving the slider or returning to zero reuses the prepared image. **Correct hot pixels** applies to both reconstructions. The blend is saved in XMP and works with both presets. To override it for one export, use `rawpuppy export photograph.raf print.tif --original-luma 25`. [Method and measurements](2026-12-02-original-luma.md)
+
 ## Denoising ISO
 
 Both presets use the camera ISO by default, with ISO 100 for missing metadata. In **Sensor**, enable **Override denoising ISO** and enter a positive ISO. Higher values tell the model to expect more sensor noise. Exposure and capture metadata stay intact. The editor saves the override in XMP. The CLI accepts it for one export.

@@ -82,6 +82,28 @@ fn reconstruction_preset_roundtrips_and_only_quality_changes_the_recipe() {
 }
 
 #[test]
+fn original_luma_roundtrips_and_zero_preserves_legacy_recipes() {
+    let mut edits = Edits::default();
+    assert!(
+        serde_json::to_value(&edits.raw)
+            .unwrap()
+            .get("original_luma_percent")
+            .is_none()
+    );
+    let hash = rawpuppy::synthesis::recipe_hash(&edits).unwrap();
+    edits.raw.original_luma_percent = 47.5;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("raw.xmp");
+    sidecar::save(&path, &edits).unwrap();
+    assert_eq!(sidecar::load(&path).unwrap(), edits);
+    assert_ne!(rawpuppy::synthesis::recipe_hash(&edits).unwrap(), hash);
+    for invalid in [-1., 100.01, f32::NAN, f32::INFINITY] {
+        edits.raw.original_luma_percent = invalid;
+        assert!(edits.validate().is_err());
+    }
+}
+
+#[test]
 fn no_16_bit_dimension_or_pixel_index_limit() {
     let width = 100_003;
     let image = SensorImage::from_rgb(width, 2, vec![0.18; width * 2 * 3]).unwrap();

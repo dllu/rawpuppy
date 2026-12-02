@@ -94,6 +94,8 @@ impl Default for DetailDefaults {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SensorDefaults {
+    #[serde(skip_serializing_if = "crate::edits::is_zero_percent")]
+    pub original_luma_percent: f32,
     #[serde(skip_serializing_if = "ReconstructionPreset::is_fast")]
     pub reconstruction_preset: ReconstructionPreset,
     pub hot_pixels: bool,
@@ -129,6 +131,7 @@ impl ModuleDefaults {
         self.apply(&mut edits);
         if image.cfa.is_some() {
             edits.raw.reconstruction_preset = self.sensor.reconstruction_preset;
+            edits.raw.original_luma_percent = self.sensor.original_luma_percent;
         }
         edits
     }
@@ -171,6 +174,7 @@ impl ModuleDefaults {
             }
             Module::Sensor => {
                 self.sensor = SensorDefaults {
+                    original_luma_percent: edits.raw.original_luma_percent,
                     reconstruction_preset: edits.raw.reconstruction_preset,
                     hot_pixels: edits.raw.hot_pixels,
                     denoise_iso: edits.raw.denoise_iso,
@@ -223,6 +227,7 @@ impl Config {
         );
         let mut edits = Edits::default();
         self.defaults.apply(&mut edits);
+        edits.raw.original_luma_percent = self.defaults.sensor.original_luma_percent;
         edits.validate().context("Invalid module defaults")
     }
 
