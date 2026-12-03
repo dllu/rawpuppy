@@ -21,6 +21,7 @@ const IMAGE_BUDGET: u64 = 12 * 1024 * 1024 * 1024;
 #[derive(Clone, Copy)]
 pub(crate) enum Progress {
     Installing,
+    Retrying(&'static str),
     Tiles([usize; 2]),
 }
 
@@ -84,23 +85,34 @@ pub fn setup_reconstruction(options: &[std::ffi::OsString]) -> Result<()> {
     Ok(())
 }
 
+fn current_profile(profile: &Path) -> Result<Option<Vec<u8>>> {
+    let bytes = match fs::read(profile) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes)?;
+    Ok(manifest["worker_protocol"]
+        .as_u64()
+        .filter(|v| *v >= 2)
+        .map(|_| bytes))
+}
+
 fn installed_profile(root: &Path, progress: &mut impl FnMut(Progress)) -> Result<Vec<u8>> {
     let profile = root.join("profile.json");
-    match fs::read(&profile) {
-        Ok(bytes) => return Ok(bytes),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-        Err(e) => return Err(e.into()),
+    if let Some(bytes) = current_profile(&profile)? {
+        return Ok(bytes);
     }
     let mut command = setup_command()?;
     progress(Progress::Installing);
     let install = root.parent().context("Missing runtime directory")?;
     let _lock = setup_lock(install)?;
-    if profile.is_file() {
-        return Ok(fs::read(profile)?);
+    if let Some(bytes) = current_profile(&profile)? {
+        return Ok(bytes);
     }
     let path = install.join("setup.log");
     eprintln!(
-        "Preparing RAW processing for first use. Setup log: {}",
+        "Preparing the RAW processing runtime. Setup log: {}",
         path.display()
     );
     let log = File::create(&path)?;
@@ -115,7 +127,7 @@ fn installed_profile(root: &Path, progress: &mut impl FnMut(Progress)) -> Result
         "RAW setup failed. Check your internet connection and see {}. Run rawpuppy setup-reconstruction to retry.",
         path.display()
     );
-    Ok(fs::read(profile)?)
+    current_profile(&profile)?.context("RAW setup installed an incompatible inference worker")
 }
 
 #[derive(Serialize)]
@@ -184,6 +196,7 @@ fn worker(root: &Path) -> Result<BufReader<TcpStream>> {
     let log = File::create(root.join("worker.log"))?;
     let mut command = Command::new(&python);
     command
+        .current_dir(root)
         .args(["-I", "-m", "rawpuppy_corpus.worker"])
         .arg(root)
         .env("HF_HUB_OFFLINE", "1")
@@ -236,7 +249,7 @@ fn infer(
     bayer: &[f32],
     deferred_input: bool,
     progress: &mut impl FnMut(Progress),
-) -> Result<BufReader<TcpStream>> {
+) -> Result<(BufReader<TcpStream>, Option<&'static str>)> {
     let write_input = || fs::write(job.join("bayer"), bytemuck::cast_slice(bayer));
     if !deferred_input {
         write_input()?;
@@ -276,12 +289,25 @@ fn infer(
             awaiting_input = false;
             continue;
         }
+        if let Some(retry) = reply["retry_backend"].as_str() {
+            let label = match retry {
+                "cuda" => "native CUDA",
+                "cpu" => "CPU",
+                _ => bail!("Invalid reconstruction retry backend"),
+            };
+            progress(Progress::Retrying(label));
+            eprintln!("Invalid reconstruction result. Retrying on {label}");
+            continue;
+        }
         if let Some(tiles) = reply.get("tiles") {
             progress(Progress::Tiles(serde_json::from_value(tiles.clone())?));
             continue;
         }
         if let Some(error) = reply.get("error") {
-            bail!("AI reconstruction inference: {error}")
+            bail!(
+                "AI reconstruction inference: {}",
+                error.as_str().unwrap_or("Unknown worker error")
+            )
         }
         ensure!(!awaiting_input, "Worker did not request the Bayer input");
         let backend = reply["backend"]
@@ -299,7 +325,13 @@ fn infer(
             "AI joint demosaicing and denoising · {:?} · {backend}",
             parameters.preset
         );
-        return Ok(reader);
+        let recovered = match (reply["recovered"] == true, backend) {
+            (false, _) => None,
+            (true, "cuda") => Some("cuda"),
+            (true, "cpu") => Some("cpu"),
+            _ => bail!("Invalid recovered reconstruction backend"),
+        };
+        return Ok((reader, recovered));
     }
 }
 
@@ -331,26 +363,76 @@ fn cached(path: &Path, count: usize) -> Option<Vec<f32>> {
     Some(data)
 }
 
+fn remove_job(path: &Path) -> std::io::Result<()> {
+    // Keep the lease marker if Windows still has a mapping on either payload.
+    for name in ["bayer", "rgb"] {
+        match fs::remove_file(path.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    fs::remove_dir_all(path)
+}
+
+fn sweep_jobs(root: &Path) -> Result<()> {
+    let _lock = lock_file(&root.join("jobs.lock"))?;
+    for item in fs::read_dir(root)? {
+        let item = item?;
+        if !item.file_name().to_string_lossy().starts_with("job-") || !item.file_type()?.is_dir() {
+            continue;
+        }
+        let path = item.path();
+        let has_payload = path.join("bayer").is_file() || path.join("rgb").is_file();
+        // A legacy editor can be between creating its lease and locking it.
+        if !has_payload
+            && !item
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().unwrap_or_default() > Duration::from_secs(86400))
+        {
+            continue;
+        }
+        match File::options().write(true).open(path.join("live.lock")) {
+            Ok(lease) if lease.try_lock().is_ok() => {}
+            // An interrupted cleanup can remove the marker before the payload.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => continue,
+        }
+        let _ = remove_job(&path);
+    }
+    Ok(())
+}
+
+fn with_job<T>(root: &Path, run: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    let (job, lease) = {
+        let _lock = lock_file(&root.join("jobs.lock"))?;
+        let job = tempfile::Builder::new().prefix("job-").tempdir_in(root)?;
+        let lease = lock_file(&job.path().join("live.lock"))?;
+        (job, lease)
+    };
+    let result = run(job.path());
+    let path = job.keep();
+    drop(lease);
+    for attempt in 0..4 {
+        match remove_job(&path) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) if attempt < 3 => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => eprintln!(
+                "Will retry cleanup of {} on next RAW open: {e}",
+                path.display()
+            ),
+        }
+    }
+    result
+}
+
 fn prune(root: &Path, keep: &Path) -> Result<()> {
     let mut entries = Vec::new();
     let mut total = 0u64;
     for item in fs::read_dir(root)? {
         let item = item?;
         let path = item.path();
-        if item.file_name().to_string_lossy().starts_with("job-")
-            && item.file_type()?.is_dir()
-            && item.metadata()?.modified()?.elapsed().unwrap_or_default()
-                > Duration::from_secs(86400)
-        {
-            // Orphaned jobs from a killed editor can be reclaimed. A very large
-            // reconstruction (or a long queue) can also survive past this age.
-            match File::options().write(true).open(path.join("live.lock")) {
-                Ok(lease) if lease.try_lock().is_err() => continue,
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => continue,
-                _ => {}
-            }
-            let _ = fs::remove_dir_all(&path);
-        }
         if path.extension().is_none_or(|ext| ext != "rgb") {
             continue;
         }
@@ -426,6 +508,11 @@ pub(crate) fn reconstruct_with_progress(
         "Unsupported Bayer pattern"
     );
     let root = crate::models::cache_dir()?.join("corpus").join(RELEASE);
+    if root.is_dir()
+        && let Err(e) = sweep_jobs(&root)
+    {
+        eprintln!("Could not finish clearing abandoned RAW jobs: {e}");
+    }
     let profile = installed_profile(&root, &mut progress)?;
     let manifest: serde_json::Value = serde_json::from_slice(&profile)?;
     let profile = &manifest["presets"][preset.key()];
@@ -441,47 +528,56 @@ pub(crate) fn reconstruct_with_progress(
         .update_rayon(bytemuck::cast_slice(&source.data));
     let key = hash.finalize().to_hex();
     let entry = root.join(format!("{key}.rgb"));
-    let data = if let Some(data) = cached(&entry, size) {
+    let load = || {
+        cached(&entry, size)
+            .or_else(|| cached(&entry.with_extension("cuda.rgb"), size))
+            .or_else(|| cached(&entry.with_extension("cpu.rgb"), size))
+    };
+    let data = if let Some(data) = load() {
         data
     } else {
         // Bound the number of persistent lock files. A collision just queues a
         // different result behind this one. The OS releases locks on client exit.
         let bucket = &key[..3];
         let _key_lock = lock_file(&root.join(format!("key-{bucket}.lock")))?;
-        if let Some(data) = cached(&entry, size) {
+        if let Some(data) = load() {
             data
         } else {
             progress(Progress::Tiles([0, 0]));
-            let job = tempfile::Builder::new().prefix("job-").tempdir_in(&root)?;
-            let _lease = lock_file(&job.path().join("live.lock"))?;
-            // Closing this socket returns the worker's memory reservation after
-            // the editor has allocated and verified the full-resolution RGB.
-            let admission = infer(
-                &root,
-                job.path(),
-                &params,
-                &source.data,
-                manifest["deferred_input"] == true,
-                &mut progress,
-            )?;
-            let result = job.path().join("rgb");
-            let mut file = File::options().read(true).append(true).open(&result)?;
-            ensure!(
-                file.metadata()?.len() == (size as u64) * 4,
-                "Incomplete AI reconstruction output"
-            );
-            let (data, digest) = read_pixels(&mut file, size)?;
-            // Older editors may hold inference.lock while waiting in this queue.
-            drop(admission);
-            file.write_all(digest.as_bytes())?;
-            drop(file);
-            let _cache_lock = lock_file(&root.join("inference.lock"))?;
-            if entry.exists() {
-                fs::remove_file(&entry)?;
-            }
-            fs::rename(result, &entry)?;
-            let _ = prune(&root, &entry);
-            data
+            with_job(&root, |job| {
+                // Closing this socket returns the worker's memory reservation after
+                // the editor has allocated and verified the full-resolution RGB.
+                let (admission, recovered) = infer(
+                    &root,
+                    job,
+                    &params,
+                    &source.data,
+                    manifest["deferred_input"] == true,
+                    &mut progress,
+                )?;
+                let result = job.join("rgb");
+                let mut file = File::options().read(true).append(true).open(&result)?;
+                ensure!(
+                    file.metadata()?.len() == (size as u64) * 4,
+                    "Incomplete AI reconstruction output"
+                );
+                let (data, digest) = read_pixels(&mut file, size)?;
+                // Older editors may hold inference.lock while waiting in this queue.
+                drop(admission);
+                file.write_all(digest.as_bytes())?;
+                drop(file);
+                let _cache_lock = lock_file(&root.join("inference.lock"))?;
+                let entry = recovered.map_or_else(
+                    || entry.clone(),
+                    |backend| entry.with_extension(format!("{backend}.rgb")),
+                );
+                if entry.exists() {
+                    fs::remove_file(&entry)?;
+                }
+                fs::rename(result, &entry)?;
+                let _ = prune(&root, &entry);
+                Ok(data)
+            })?
         }
     };
     Ok(SensorImage {
@@ -501,6 +597,40 @@ pub(crate) fn reconstruct_with_progress(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_and_abandoned_jobs_release_their_payloads_without_touching_live_jobs() {
+        let root = tempfile::tempdir().unwrap();
+        let orphan = root.path().join("job-from-previous-run");
+        fs::create_dir(&orphan).unwrap();
+        File::create(orphan.join("live.lock")).unwrap();
+        fs::write(orphan.join("bayer"), b"abandoned").unwrap();
+        let mut failed = None;
+        let result: Result<()> = with_job(root.path(), |job| {
+            failed = Some(job.to_owned());
+            fs::write(job.join("rgb"), b"partial")?;
+            sweep_jobs(root.path())?;
+            assert!(!orphan.exists());
+            assert!(job.join("rgb").is_file());
+            bail!("inference failed")
+        });
+        assert!(result.is_err());
+        assert!(!failed.unwrap().exists());
+    }
+
+    #[test]
+    fn older_installations_request_the_bundled_worker_upgrade() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("profile.json");
+        fs::write(&path, br#"{"presets":{},"deferred_input":true}"#).unwrap();
+        assert!(current_profile(&path).unwrap().is_none());
+        let modern = br#"{"presets":{},"worker_protocol":2}"#;
+        fs::write(&path, modern).unwrap();
+        assert_eq!(
+            current_profile(&path).unwrap().as_deref(),
+            Some(modern.as_slice())
+        );
+    }
 
     #[test]
     fn truncated_or_corrupted_cache_entries_are_rejected() {

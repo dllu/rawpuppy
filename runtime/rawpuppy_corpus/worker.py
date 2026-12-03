@@ -10,10 +10,15 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext
+from functools import partial
 from pathlib import Path
 
 from . import RECONSTRUCTION_VERSION
 from .admission import PhotoBudget, working_bytes
+
+
+class NonfiniteOutput(ValueError):
+    """The inference backend returned NaN or infinity for finite sensor data."""
 
 
 def reflect(indices, length):
@@ -77,7 +82,14 @@ def develop(engine, directory, spec, progress):
             if left + width < w:
                 strip[:, left + width :] = strip[:, xs[left + width :]]
             if not np.isfinite(strip).all():
-                raise ValueError("Nonfinite AI reconstruction output")
+                if any(
+                    not np.isfinite(raw[y : y + 128]).all() for y in range(0, h, 128)
+                ):
+                    raise ValueError("The RAW contains nonfinite Bayer samples")
+                raise NonfiniteOutput(
+                    f"{engine.preset} on {engine.label} produced nonfinite RGB in sensor rows "
+                    f"{start + 1}–{start + len(ys)}"
+                )
             output.write(strip)
         if spec["integer"]:
             # Collect the clipping provenance of each original CFA cell, then extend
@@ -124,23 +136,36 @@ def reconstruct_photo(directory, request, installed, conn):
 
     try:
         preset = request.get("preset", "fast")
-        if _engine is None or _engine.preset != preset:
+        backend = installed["backend"]
+        if _engine is None or _engine.preset != preset or _engine.label != backend:
+            release_cuda = (
+                _engine is not None
+                and _engine.device.type == "cuda"
+                and _engine.label != backend
+            )
             _engine = None
+            if release_cuda:
+                torch.cuda.empty_cache()
             from .engine import Engine
 
             device_changed = "Compute device changed. Run rawpuppy setup-reconstruction (source builds: python3 tools/install_reconstruction.py) again"
-            if installed.get("device") == "NVIDIA GB10" and (
-                not torch.cuda.is_available()
-                or torch.cuda.get_device_name() != "NVIDIA GB10"
+            if (
+                backend != "cpu"
+                and installed.get("device") == "NVIDIA GB10"
+                and (
+                    not torch.cuda.is_available()
+                    or torch.cuda.get_device_name() != "NVIDIA GB10"
+                )
             ):
                 raise RuntimeError(device_changed)
             engine = Engine(
                 directory.parent,
                 preset=preset,
-                trt=installed["backend"] == "TensorRT",
+                trt=backend == "TensorRT",
                 trt_tile=installed["tile"],
                 batch=installed.get("batch", 1),
-                vulkan=installed["backend"] == "Vulkan",
+                vulkan=backend == "Vulkan",
+                cpu_only=backend == "cpu",
             )
             if engine.label != installed["backend"]:
                 raise RuntimeError(device_changed)
@@ -149,12 +174,63 @@ def reconstruct_photo(directory, request, installed, conn):
         def progress(done, total):
             conn.sendall(json.dumps({"tiles": [done, total]}).encode() + b"\n")
 
-        develop(_engine, directory, request, progress)
+        with (
+            torch.backends.mkldnn.flags(enabled=False)
+            if installed.get("reference_cpu")
+            else nullcontext()
+        ):
+            develop(_engine, directory, request, progress)
         return torch.cuda.memory_reserved() if _engine.trt else 0
     except torch.OutOfMemoryError as exc:
         # A plain exception crosses the process boundary without importing Torch
         # (and its accelerator runtime) into the lightweight socket server.
         raise MemoryError(str(exc)) from None
+
+
+def run_with_recovery(run, directory, request, installed, conn):
+    primary = installed["backend"]
+    preset = request.get("preset", "fast")
+    try:
+        run(directory, request, installed, conn)
+        return primary, False
+    except NonfiniteOutput as exc:
+        print(exc, file=sys.stderr, flush=True)
+
+    # The failed attempt has unwound before another full-resolution frame is allocated.
+    # Each attempt opens the private RGB file with "wb", replacing partial strips.
+    alternatives = ("cuda", "cpu") if primary == "TensorRT" else ("cpu",)
+    other = "Quality" if preset == "fast" else "Fast"
+    for backend in alternatives:
+        print(f"Retrying {preset} on {backend}.", file=sys.stderr, flush=True)
+        conn.sendall(
+            json.dumps({"retry_backend": backend, "tiles": [0, 0]}).encode() + b"\n"
+        )
+        options = {
+            **installed,
+            "backend": backend,
+            "tile": 512,
+            "batch": 1,
+            "reference_cpu": primary == "cpu",
+        }
+        try:
+            run(directory, request, options, conn)
+            return backend, True
+        except NonfiniteOutput as exc:
+            print(exc, file=sys.stderr, flush=True)
+        except (MemoryError, RuntimeError) as exc:
+            if backend == "cpu":
+                message = (
+                    f"{preset.title()} returned invalid pixels on {primary}. "
+                    f"The CPU retry could not finish: {exc}. Try the {other} preset under Sensor."
+                )
+                if isinstance(exc, MemoryError):
+                    raise MemoryError(message) from exc
+                raise RuntimeError(message) from exc
+            print(f"Native CUDA retry failed: {exc}", file=sys.stderr, flush=True)
+    raise ValueError(
+        f"{preset.title()} reconstruction returned invalid pixels, including on CPU. "
+        f"Try the {other} preset under Sensor. See worker.log for the backend details."
+    )
 
 
 def serve_photo(conn, request, root, profiles, budget):
@@ -183,11 +259,15 @@ def serve_photo(conn, request, root, profiles, budget):
                         return
                     if staged != b"staged\n":
                         raise ValueError("Bayer input was not staged")
+            run = (
+                partial(process.run, reconstruct_photo)
+                if process
+                else reconstruct_photo
+            )
             try:
-                if process:
-                    process.run(reconstruct_photo, directory, request, installed, conn)
-                else:
-                    reconstruct_photo(directory, request, installed, conn)
+                backend, recovered = run_with_recovery(
+                    run, directory, request, installed, conn
+                )
             except MemoryError:
                 if not budget or retry:
                     raise
@@ -195,7 +275,8 @@ def serve_photo(conn, request, root, profiles, budget):
                 # Retry once after draining peers and releasing idle models.
                 continue
             reply = {
-                "backend": installed["backend"],
+                "backend": backend,
+                "recovered": recovered,
                 "preset": preset,
                 "reconstruction_version": RECONSTRUCTION_VERSION,
             }
@@ -220,16 +301,21 @@ def main():
             try:
                 serve_photo(conn, request, root, profiles, budget)
             except (BrokenPipeError, ConnectionResetError):
-                pass  # The editor closed its request.
+                return  # The editor closed its request.
             except Exception as exc:  # noqa: BLE001 (report individual request failures to the editor)
                 traceback.print_exc()
-                reply = {"error": f"{type(exc).__name__}: {exc}"}
-                try:
-                    conn.sendall(json.dumps(reply).encode() + b"\n")
-                except OSError:
-                    pass
+                reply = {"error": str(exc) or type(exc).__name__}
+                # An exception frame can retain the Bayer memmap on Windows.
+                # Release its locals before telling the editor it may remove the job.
+                traceback.clear_frames(exc.__traceback__)
+            else:
+                return
             finally:
                 last_activity = time.monotonic()
+            try:
+                conn.sendall(json.dumps(reply).encode() + b"\n")
+            except OSError:
+                pass
 
     profile = (root / "profile.json").read_bytes()
     profiles = json.loads(profile)

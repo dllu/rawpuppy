@@ -118,11 +118,21 @@ class Corpus(nn.Module):
 
 class Engine:
     def __init__(
-        self, root, *, preset="fast", trt=True, trt_tile=None, vulkan=True, batch=1
+        self,
+        root,
+        *,
+        preset="fast",
+        trt=True,
+        trt_tile=None,
+        vulkan=True,
+        batch=1,
+        cpu_only=False,
     ):
         torch.set_num_threads(4)
-        torch.set_float32_matmul_precision("high")
-        if torch.cuda.is_available():
+        torch.set_float32_matmul_precision("highest" if cpu_only else "high")
+        if cpu_only:
+            device = "cpu"
+        elif torch.cuda.is_available():
             device = "cuda"  # CUDA and ROCm both expose this API
         elif torch.backends.mps.is_available():
             device = "mps"
@@ -173,7 +183,12 @@ class Engine:
             if self.trt
             else ("ROCm" if torch.version.hip and device == "cuda" else device)
         )
-        if device == "cpu" and vulkan and importlib.util.find_spec("ncnn"):
+        if (
+            device == "cpu"
+            and not cpu_only
+            and vulkan
+            and importlib.util.find_spec("ncnn")
+        ):
             from .vulkan import VulkanNetwork, device_index
 
             index = device_index()

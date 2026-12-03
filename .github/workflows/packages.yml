@@ -37,9 +37,11 @@ jobs:
           python -m pip install --only-binary=:all: Pillow
           python packaging/smoke.py target/packages/*-"$PACKAGE".* --backend auto
       - name: First Bayer open with an empty cache and no Hub account
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' || matrix.package == 'windows-x86_64'
         shell: bash
-        run: python packaging/smoke.py target/packages/*.dmg --first-run
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: python packaging/smoke.py target/packages/*-"$PACKAGE".* --first-run
       - uses: actions/upload-artifact@v4
         with:
           name: rawpuppy-${{ matrix.package }}

@@ -34,7 +34,7 @@ and estimation from the whole image or a drawn neutral box.
 Download a native Linux or Windows package for x86_64 or arm64, or the Apple
 Silicon Mac disk image. Extract the archive or drag the Mac app into Applications.
 Open a Bayer RAW to start editing. The package includes the model weights. First use downloads the accelerator runtime and prepares both presets.
-[Download Rawpuppy 0.1.3](https://github.com/dllu/rawpuppy/releases/tag/v0.1.3) · [Package instructions](docs/distribution.md)
+[Download Rawpuppy 0.1.4](https://github.com/dllu/rawpuppy/releases/tag/v0.1.4) · [Package instructions](docs/distribution.md)
 
 Building from source requires a recent stable Rust toolchain and Little CMS 2 development libraries
 (`liblcms2-dev` on Debian/Ubuntu; `brew install little-cms2` on macOS).

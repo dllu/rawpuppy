@@ -14,6 +14,11 @@ from pathlib import Path
 def install():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--cpu-only",
+        action="store_true",
+        help="Run both AI presets on the CPU, including on machines with a GPU",
+    )
+    parser.add_argument(
         "--torch-backend",
         default="auto",
         help="uv PyTorch wheel backend (default: auto)",
@@ -53,7 +58,7 @@ def install():
         package = installer.parents[1] / "runtime"
     else:
         raise SystemExit("Expected one reconstruction wheel beside the installer.")
-    backend = args.torch_backend
+    backend = "cpu" if args.cpu_only else args.torch_backend
     if backend == "auto" and os.name == "nt" and platform.machine().lower() == "arm64":
         # The pinned torch release publishes only CPU wheels for native Windows Arm.
         backend = "cpu"
@@ -81,7 +86,7 @@ def install():
             ]
         )
     )
-    if cuda:
+    if cuda and not args.cpu_only:
         major = cuda.split(".")[0]
         result = subprocess.run([*pip, f"tensorrt-cu{major}==11.4.0.106"], check=False)
         if result.returncode:
@@ -89,7 +94,7 @@ def install():
                 "TensorRT installation unavailable. Checking the native CUDA runtime.",
                 file=sys.stderr,
             )
-    elif not device and sys.platform != "darwin":
+    elif not args.cpu_only and not device and sys.platform != "darwin":
         result = subprocess.run(
             [*pip, "ncnn==1.0.20261020", "pnnx==20261020"], check=False
         )
@@ -106,6 +111,7 @@ def install():
             "rawpuppy_corpus.prime",
             root,
             *([args.quality_weights] if args.quality_weights else []),
+            *(["--cpu-only"] if args.cpu_only else []),
         ],
         check=True,
         env={

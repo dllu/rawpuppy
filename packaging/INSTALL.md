@@ -31,7 +31,10 @@ Opening a photo
 
   Setup verifies the weights and prepares the models in your user cache.
   On Windows Arm, setup selects the native PyTorch CPU wheel.
-  After setup, edit offline.
+  After setup, edit offline. If a GPU returns invalid pixels, the photo retries
+  automatically using the same preset. To use CPU inference for every photo,
+  add --cpu-only to the setup command above. Run setup again without that
+  option to recheck your GPU.
 
   Linux and Windows builds can use NVIDIA CUDA. Install a compatible NVIDIA
   driver and CUDA 13 toolkit with NVRTC and headers. Set CUDA_PATH for a custom

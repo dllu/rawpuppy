@@ -29,7 +29,7 @@ cargo build --release
 target/release/rawpuppy edit photograph.raf
 ```
 
-Run setup again when upgrading from an earlier reconstruction runtime. Version 1.3 installs the parallel queue and reuses the weights and compatible GPU plans. The first open after upgrading rebuilds the cached RGB with the saved edits. If you are upgrading from before the smooth-sky correction in version 1.2, regenerate removal and corner fills made with those earlier pixels before exporting.
+Rawpuppy 0.1.4 upgrades earlier packaged runtimes when you open a Bayer file. Source builds can run the installer above. Setup reuses the weights and compatible GPU plans. The first open after upgrading rebuilds the cached RGB with the saved edits. If you are upgrading from before the smooth-sky correction in version 1.2, regenerate removal and corner fills made with those earlier pixels before exporting.
 
 Setup provisions a private Python 3.12 environment, verifies both restoration checkpoints and their shared backbone, and runs inference with each preset. Fast ships in the source tree. Source setup retrieves Quality (126 MiB) and the backbone if they are missing. To supply a previously downloaded copy, pass `--quality-weights /path/to/quality.safetensors`. First-time GPU plan compilation can take several minutes. Editing and switching presets work offline after setup. Rerun setup after changing the GPU or driver. [Release weights](https://github.com/dllu/demosaic/releases/tag/models-1) · [License notices](../runtime/licenses)
 
@@ -40,6 +40,10 @@ Setup provisions a private Python 3.12 environment, verifies both restoration ch
 | AMD with ROCm or Intel with XPU | The installed PyTorch wheel’s native accelerator. The installer accepts uv’s `--torch-backend` argument. |
 | Other Vulkan GPUs | ncnn runs the restoration and context networks on Vulkan. Setup converts the graphs with pnnx. Physical input and output operations run on the host. |
 | CPU | PyTorch FP32 inference with the selected release weights. |
+
+Setup tests each preset on a full production tile with shadows and clipped highlights. TensorRT also processes adjacent tiles and exercises the configured batch size. If a backend fails its check, setup tries the next available backend.
+
+If an actual photo produces invalid pixels, Rawpuppy retries the same preset. TensorRT retries on native CUDA and then CPU. Other GPU backends retry on CPU. The editor reports each retry and records the backend details in `worker.log`. To run both presets on CPU for every photo, run `rawpuppy setup-reconstruction --cpu-only`. Run setup again without the flag to recheck your accelerators.
 
 The installer prints the backend for each preset. A cache miss also reports the preset and backend in the CLI. The Rust `--backend` option controls the downstream photo compositor.
 
@@ -71,6 +75,6 @@ Before admitting a GB10 photo, the worker checks available unified memory, Linux
 
 A cache hit loads camera RGB directly in Rust, even when the worker has exited. Concurrent requests for the same uncached result share the first reconstruction.
 
-The cache lives under `rawpuppy/corpus` in the platform cache directory. An absolute `XDG_CACHE_HOME` overrides the default. Defaults are `~/.cache` on Linux, `~/Library/Caches` on macOS and `%LOCALAPPDATA%` on Windows. The versioned subdirectory holds the device profiles, reusable plans, `worker.log` and completed `*.rgb` results.
+The cache lives under `rawpuppy/corpus` in the platform cache directory. An absolute `XDG_CACHE_HOME` overrides the default. Defaults are `~/.cache` on Linux, `~/Library/Caches` on macOS and `%LOCALAPPDATA%` on Windows. Rawpuppy removes temporary sensor and RGB files after successful and failed reconstructions. Opening a Bayer photo also reclaims abandoned job data. The versioned subdirectory holds the device profiles, reusable plans, `worker.log` and completed `*.rgb` results.
 
 Fast and Quality retain separate results. Their keys include the model and installed runtime, photosite values, sensor and active dimensions, CFA phase, camera gains and matrix, effective ISO, hot-pixel correction and clipping format. Upgrading the runtime can trigger a one-time reconstruction for each photo. Exposure, cropping and other later edits reuse the reconstruction. New results are written atomically with a BLAKE3 checksum. Rawpuppy evicts least-recently-used results above a shared 12 GiB budget. Removing the `*.rgb` files reclaims space and preserves the weights and compiled plans. [Fast measurements](2026-11-30-bayer-reconstruction.md) · [Quality measurements](2026-11-30-reconstruction-presets.md)

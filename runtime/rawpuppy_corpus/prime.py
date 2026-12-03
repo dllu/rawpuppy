@@ -22,18 +22,32 @@ from .engine import CHECKPOINTS, Engine
 def probe_engine(runtime, *, preset, **options):
     def run(batch):
         engine = Engine(runtime, preset=preset, batch=batch, **options)
-        # A frame just over one tile in both directions exercises all four lanes.
-        edge = engine.tile + 2 if batch > 1 else 160
-        probe = np.full((edge, edge), 0.18, dtype=np.float32)
+        # Exercise an entire production tile. TensorRT also queues a second
+        # transfer and launches a partial batch when the profile supports batching.
+        tile = engine.tile
+        stride = tile - (16 if preset == "fast" and engine.trt else 64)
+        h = tile + (stride if batch > 1 else 0)
+        w = tile + (stride * (2 if batch > 1 else 1) if engine.trt else 0)
+        # Exercise dark samples, detail, clipped highlights and camera gains.
+        # A constant neutral patch can pass on a backend that fails on a photograph.
+        y, x = np.ogrid[:h, :w]
+        probe = np.clip(1.15 * x / (w - 1) + 0.06 * np.sin(y / 4) - 0.02, -0.02, 1)
         rgb = engine.restore(
-            probe, [0, 1, 1, 2], [1.0, 1.0, 1.0], np.eye(3).tolist(), 100
+            probe.astype(np.float32),
+            [0, 1, 1, 2],
+            [2.2, 1.0, 1.5],
+            [[1.6, -0.5, -0.1], [-0.2, 1.4, -0.2], [0.0, -0.4, 1.4]],
+            800,
         )
         if not np.isfinite(rgb).all():
-            raise RuntimeError(f"Nonfinite {engine.label} installation check")
+            raise RuntimeError(
+                f"{engine.label} returned invalid pixels during the full-tile check"
+            )
         return engine
 
     if (
         preset == "quality"
+        and not options.get("cpu_only")
         and torch.cuda.is_available()
         and torch.cuda.get_device_properties(0).total_memory >= 8 * 1024**3
     ):
@@ -49,7 +63,7 @@ def probe_engine(runtime, *, preset, **options):
     return run(1)
 
 
-def main(root, local_weights=None):
+def main(root, local_weights=None, *, cpu_only=False):
     bundle = os.environ.get("RAWPUPPY_BUNDLED_MODELS")
     bundled = Path(bundle) if bundle else None
     weights.install_backbone(root, bundled)
@@ -68,7 +82,7 @@ def main(root, local_weights=None):
     )
     profiles = {}
     for preset in CHECKPOINTS:
-        profiles[preset] = prepare_profile(runtime, preset)
+        profiles[preset] = prepare_profile(runtime, preset, cpu_only=cpu_only)
         print(
             f"{preset.title()} reconstruction ready · {profiles[preset]['backend']}",
             flush=True,
@@ -76,13 +90,16 @@ def main(root, local_weights=None):
     with tempfile.NamedTemporaryFile(dir=runtime, delete=False) as manifest:
         manifest.write(
             json.dumps(
-                {"presets": profiles, "deferred_input": True}, sort_keys=True
+                {"presets": profiles, "deferred_input": True, "worker_protocol": 2},
+                sort_keys=True,
             ).encode()
         )
     os.replace(manifest.name, runtime / "profile.json")
 
 
-def prepare_profile(runtime, preset):
+def validated_engine(runtime, preset, cpu_only):
+    if cpu_only:
+        return probe_engine(runtime, preset=preset, cpu_only=True)
     if (
         torch.cuda.is_available()
         and torch.version.cuda
@@ -96,8 +113,7 @@ def prepare_profile(runtime, preset):
         )
         for size in dict.fromkeys((tile, 512)):
             try:
-                engine = probe_engine(runtime, preset=preset, trt_tile=size)
-                break
+                return probe_engine(runtime, preset=preset, trt_tile=size)
             except (RuntimeError, OSError, ImportError) as exc:
                 print(
                     f"{preset.title()} TensorRT tile {size} could not run: {exc}",
@@ -105,24 +121,21 @@ def prepare_profile(runtime, preset):
                 )
             gc.collect()
             torch.cuda.empty_cache()
-        else:
-            engine = probe_engine(runtime, preset=preset, trt=False)
-    elif not (
-        torch.cuda.is_available()
-        or torch.backends.mps.is_available()
-        or torch.xpu.is_available()
-    ):
-        try:
-            engine = probe_engine(runtime, preset=preset)
-        except (OSError, RuntimeError, ImportError, subprocess.SubprocessError) as exc:
-            if not importlib.util.find_spec("ncnn"):
-                raise
-            print(
-                f"Vulkan probe failed: {exc}. Checking CPU inference.", file=sys.stderr
-            )
-            engine = probe_engine(runtime, preset=preset, vulkan=False)
-    else:
-        engine = probe_engine(runtime, preset=preset)
+    try:
+        return probe_engine(runtime, preset=preset, trt=False)
+    except (OSError, RuntimeError, ImportError, subprocess.SubprocessError) as exc:
+        print(
+            f"{preset.title()} native backend check failed: {exc}. Checking CPU inference.",
+            file=sys.stderr,
+        )
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return probe_engine(runtime, preset=preset, cpu_only=True)
+
+
+def prepare_profile(runtime, preset, *, cpu_only=False):
+    engine = validated_engine(runtime, preset, cpu_only)
     implementation = hashlib.sha256()
     for path in sorted(Path(__file__).parent.glob("*.py")):
         implementation.update(path.name.encode())
@@ -163,4 +176,11 @@ def prepare_profile(runtime, preset):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), *sys.argv[2:])
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("root", type=Path)
+    parser.add_argument("local_weights", nargs="?")
+    parser.add_argument("--cpu-only", action="store_true")
+    args = parser.parse_args()
+    main(args.root, args.local_weights, cpu_only=args.cpu_only)

@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import shutil
+import socket
+import time
 import subprocess
 import tempfile
 import zipfile
@@ -49,10 +51,44 @@ def unpack(archive, temp):
         yield folder / exe, folder / "resources"
 
 
+@contextmanager
+def first_run_cache(temp, enabled):
+    cache = temp / "cache"
+    runtime = cache / "rawpuppy/corpus/native-corpus-100k-v1"
+    try:
+        yield
+    finally:
+        if enabled and os.name == "nt" and (runtime / "endpoint.json").is_file():
+            # Retire the private smoke-test worker so Windows releases its loaded DLLs.
+            endpoint = json.loads((runtime / "endpoint.json").read_bytes())
+            with (runtime / "profile.json").open("ab") as profile:
+                profile.write(b"\n")
+            try:
+                with socket.create_connection(
+                    ("127.0.0.1", endpoint["port"]), timeout=5
+                ) as conn:
+                    conn.sendall(endpoint["token"].encode() + b"\n")
+                    conn.recv(16)
+            except (ConnectionRefusedError, ConnectionResetError):
+                pass
+            for attempt in range(80):
+                try:
+                    # The worker holds its runtime directory as its Windows cwd.
+                    runtime.rename(temp / "retired-worker")
+                    break
+                except PermissionError:
+                    if attempt == 79:
+                        raise
+                    time.sleep(0.25)
+
+
 def smoke(archive, backend, photo, first_run=False):
     with tempfile.TemporaryDirectory() as scratch:
         temp = Path(scratch)
-        with unpack(archive.resolve(), temp) as (exe, resources):
+        with (
+            unpack(archive.resolve(), temp) as (exe, resources),
+            first_run_cache(temp, first_run),
+        ):
             env = os.environ.copy()
             if first_run:
                 env.pop("HF_TOKEN", None)
@@ -111,6 +147,11 @@ def smoke(archive, backend, photo, first_run=False):
                 assert (corpus / "setup.log").is_file()
                 if os.name == "posix":
                     assert corpus.stat().st_mode & 0o077 == 0
+                runtime = corpus / "native-corpus-100k-v1"
+                assert not list(runtime.glob("job-*"))
+                orphan = runtime / "job-interrupted"
+                orphan.mkdir()
+                (orphan / "bayer").write_bytes(b"stale data")
                 call(
                     "--backend",
                     backend,
@@ -120,10 +161,29 @@ def smoke(archive, backend, photo, first_run=False):
                     "--reconstruction",
                     "quality",
                 )
-                assert (
-                    (temp / "quality.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
-                )
-            assert "--torch-backend" in call("setup-reconstruction", "--help")
+                assert not list(runtime.glob("job-*"))
+                with Image.open(temp / "quality.png") as quality:
+                    assert quality.convert("RGB").getextrema()[0][1] > 0
+                if os.name == "nt":
+                    python = corpus / "venv/Scripts/python.exe"
+                    tests = Path(__file__).resolve().parents[1] / "runtime/tests"
+                    subprocess.run(
+                        [
+                            python,
+                            "-m",
+                            "unittest",
+                            "discover",
+                            "-s",
+                            tests,
+                            "-p",
+                            "test_worker.py",
+                        ],
+                        cwd=temp,
+                        env=env,
+                        check=True,
+                    )
+            help_text = call("setup-reconstruction", "--help")
+            assert "--torch-backend" in help_text and "--cpu-only" in help_text
             with Image.open(output) as preview:
                 assert preview.format == "PNG"
                 assert preview.convert("RGBA").getchannel("A").getextrema()[1] > 0, (

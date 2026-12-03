@@ -382,8 +382,11 @@ impl Editor {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
                                     let text = match progress {
+                                        crate::corpus::Progress::Retrying(backend) => {
+                                            format!("Invalid reconstruction pixels. Retrying on {backend}…")
+                                        }
                                         crate::corpus::Progress::Installing => {
-                                            "Installing RAW processing for first use…".into()
+                                            "Preparing RAW processing…".into()
                                         }
                                         crate::corpus::Progress::Tiles([_, 0]) => {
                                             "Preparing AI reconstruction…".into()
