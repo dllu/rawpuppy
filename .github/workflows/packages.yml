@@ -33,7 +33,9 @@ jobs:
         shell: bash
         env:
           PACKAGE: ${{ matrix.package }}
-        run: python packaging/smoke.py target/packages/*-"$PACKAGE".*
+        run: |
+          python -m pip install --only-binary=:all: Pillow
+          python packaging/smoke.py target/packages/*-"$PACKAGE".* --backend auto
       - name: First Bayer open with an empty cache and no Hub account
         if: runner.os == 'macOS'
         shell: bash

@@ -1,6 +1,6 @@
 # Distributing Rawpuppy
 
-The **Distribution packages** workflow builds on five native GitHub runners. Run it manually for a test build. Download the artifact for your OS and CPU, unzip the GitHub artifact wrapper, and follow INSTALL.txt inside the package or disk image. For a release, use a tag matching the manifest version, such as `v0.1.2`. After all five packaged executables pass their smoke tests, the workflow assembles a draft release with standalone downloads, a matching source archive and SHA256SUMS. Publish the draft when ready. [Distribution workflow and test downloads](https://github.com/dllu/rawpuppy/actions/workflows/packages.yml) · [Tagged releases](https://github.com/dllu/rawpuppy/releases)
+The **Distribution packages** workflow builds on five native GitHub runners. Run it manually for a test build. Download the artifact for your OS and CPU, unzip the GitHub artifact wrapper, and follow INSTALL.txt inside the package or disk image. For a release, use a tag matching the manifest version, such as `v0.1.3`. After all five packaged executables pass their smoke tests, the workflow assembles a draft release with standalone downloads, a matching source archive and SHA256SUMS. Publish the draft when ready. [Distribution workflow and test downloads](https://github.com/dllu/rawpuppy/actions/workflows/packages.yml) · [Tagged releases](https://github.com/dllu/rawpuppy/releases)
 
 | Download | Platform | Photo compositor |
 | --- | --- | --- |
@@ -18,7 +18,8 @@ From a checkout, install a stable Rust toolchain, a platform C/C++ compiler and 
 
 ```sh
 python3 packaging/build.py
-python3 packaging/smoke.py target/packages/rawpuppy-0.1.2-linux-arm64.tar.gz
+python3 -m pip install Pillow
+python3 packaging/smoke.py target/packages/rawpuppy-0.1.3-linux-arm64.tar.gz
 packaging/source.sh
 ```
 

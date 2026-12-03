@@ -11,6 +11,8 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from PIL import Image
+
 
 @contextmanager
 def unpack(archive, temp):
@@ -122,7 +124,11 @@ def smoke(archive, backend, photo, first_run=False):
                     (temp / "quality.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
                 )
             assert "--torch-backend" in call("setup-reconstruction", "--help")
-            assert output.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+            with Image.open(output) as preview:
+                assert preview.format == "PNG"
+                assert preview.convert("RGBA").getchannel("A").getextrema()[1] > 0, (
+                    "Exported preview is entirely transparent"
+                )
 
 
 if __name__ == "__main__":
