@@ -24,7 +24,7 @@ def install():
         help="Install the published quality.safetensors from a local file",
     )
     args = parser.parse_args()
-    uv = shutil.which("uv")
+    uv = os.environ.get("RAWPUPPY_UV") or shutil.which("uv")
     if not uv:
         raise SystemExit(
             "Install uv, then run python3 tools/install_reconstruction.py again."
@@ -110,6 +110,8 @@ def install():
         check=True,
         env={
             **os.environ,
+            "RAWPUPPY_BUNDLED_MODELS": str(installer.parent) if wheels else "",
+            "HF_HUB_OFFLINE": "1",
             "HF_HUB_CACHE": str(root / "hub"),
             "OPENBLAS_NUM_THREADS": "1",
         },

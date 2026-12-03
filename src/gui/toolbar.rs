@@ -148,9 +148,8 @@ impl Editor {
                             .as_ref()
                             .map(|t| t.fraction)
                             .or_else(|| {
-                                self.reconstruction_progress.map(|[done, total]| {
-                                    (total > 0).then(|| done as f32 / total as f32)
-                                })
+                                self.reconstruction_progress
+                                    .map(crate::corpus::Progress::fraction)
                             })
                             .or_else(|| self.export_activity.as_ref().map(|e| e.fraction))
                             .unwrap_or(None);

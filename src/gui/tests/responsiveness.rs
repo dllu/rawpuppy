@@ -452,7 +452,7 @@ fn activity_overlays_render_cleanly_in_every_slow_processing_state() {
     app.image = Some(Arc::new(
         SensorImage::from_rgb(800, 600, vec![0.3; 800 * 600 * 3]).unwrap(),
     ));
-    app.reconstruction_progress = Some([12, 48]);
+    app.reconstruction_progress = Some(crate::corpus::Progress::Tiles([12, 48]));
     app.export_activity = Some(activity::ExportActivity::new(
         1,
         std::path::Path::new("out.jpg"),

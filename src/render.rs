@@ -87,7 +87,7 @@ impl Renderer {
         &mut self,
         image: Arc<SensorImage>,
         edits: &Edits,
-        progress: impl FnMut([usize; 2]),
+        progress: impl FnMut(crate::corpus::Progress),
     ) -> Result<Arc<SensorImage>> {
         if image.cfa.is_none() {
             return Ok(image);

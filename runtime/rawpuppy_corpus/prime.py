@@ -1,4 +1,4 @@
-"""Fetch the pinned gated backbone during installation and warm deployment-specific plans."""
+"""Install verified model assets and warm deployment-specific plans."""
 
 import gc
 import hashlib
@@ -6,19 +6,16 @@ import importlib.util
 import json
 import os
 import platform
-import shutil
 import subprocess
 import sys
 import tempfile
 from importlib.metadata import version
 from pathlib import Path
-from urllib.request import urlopen
 
 import numpy as np
 import torch
-from huggingface_hub import hf_hub_download
 
-from . import RECONSTRUCTION_VERSION
+from . import RECONSTRUCTION_VERSION, weights
 from .engine import CHECKPOINTS, Engine
 
 
@@ -52,54 +49,23 @@ def probe_engine(runtime, *, preset, **options):
     return run(1)
 
 
-def install_quality(root, local_weights):
-    directory = root / "models"
-    directory.mkdir(mode=0o700, exist_ok=True)
-    target = directory / "quality.safetensors"
-
-    def verified(path):
-        with path.open("rb") as file:
-            return (
-                hashlib.file_digest(file, "sha256").hexdigest()
-                == CHECKPOINTS["quality"]
-            )
-
-    if target.is_file() and verified(target):
-        return
-    url = "https://github.com/dllu/demosaic/releases/download/models-1/quality.safetensors"
-    with tempfile.TemporaryDirectory(dir=directory) as scratch:
-        staged = Path(scratch) / target.name
-        print("Installing Quality reconstruction weights…", flush=True)
-        with (
-            (
-                Path(local_weights).open("rb")
-                if local_weights
-                else urlopen(url, timeout=120)
-            ) as source,
-            staged.open("wb") as out,
-        ):
-            shutil.copyfileobj(source, out)
-        if not verified(staged):
-            raise ValueError("Quality reconstruction checkpoint checksum mismatch")
-        staged.replace(target)
-
-
 def main(root, local_weights=None):
-    for name, expected in {
-        "config.json": "71388aa45b2e6faa8be975655a16d87fd2e0f829bf2071ef1aacd0686cee3cdd",
-        "model.safetensors": "8182492b73345ceb449ed6be0de486d778a73afb273ba2684de785a71ef1da9d",
-    }.items():
-        path = hf_hub_download(
-            "facebook/dinov3-convnext-small-pretrain-lvd1689m",
-            name,
-            revision="421020015aa4266363db803b6049a529999afb1e",
-        )
-        with open(path, "rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != expected:
-                raise ValueError(f"Invalid pinned backbone file: {name}")
+    bundle = os.environ.get("RAWPUPPY_BUNDLED_MODELS")
+    bundled = Path(bundle) if bundle else None
+    weights.install_backbone(root, bundled)
     runtime = root / "native-corpus-100k-v1"
     runtime.mkdir(mode=0o700, exist_ok=True)
-    install_quality(root, local_weights)
+    quality = (
+        Path(local_weights)
+        if local_weights
+        else (bundled / "quality.safetensors" if bundled else None)
+    )
+    weights.install_file(
+        root / "models/quality.safetensors",
+        weights.QUALITY_HASH,
+        weights.QUALITY_URL,
+        quality,
+    )
     profiles = {}
     for preset in CHECKPOINTS:
         profiles[preset] = prepare_profile(runtime, preset)

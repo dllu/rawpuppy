@@ -405,8 +405,8 @@ impl Editor {
         }
         while let Ok(reply) = self.rx.try_recv() {
             match reply {
-                Reply::Reconstruction { id, tiles } if id == self.generation => {
-                    self.reconstruction_progress = Some(tiles);
+                Reply::Reconstruction { id, progress } if id == self.generation => {
+                    self.reconstruction_progress = Some(progress);
                 }
                 Reply::Opened {
                     id,

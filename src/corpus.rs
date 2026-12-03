@@ -18,6 +18,99 @@ const RELEASE: &str = "native-corpus-100k-v1";
 const DIGEST_LEN: usize = 32;
 const IMAGE_BUDGET: u64 = 12 * 1024 * 1024 * 1024;
 
+#[derive(Clone, Copy)]
+pub(crate) enum Progress {
+    Installing,
+    Tiles([usize; 2]),
+}
+
+impl Progress {
+    pub(crate) fn fraction(self) -> Option<f32> {
+        match self {
+            Self::Tiles([done, total]) if total > 0 => Some(done as f32 / total as f32),
+            _ => None,
+        }
+    }
+}
+
+fn setup_command() -> Result<Command> {
+    let exe = std::env::current_exe()?;
+    let bin = exe
+        .parent()
+        .context("Cannot locate the application directory")?;
+    let resources = bin.join(if cfg!(target_os = "macos") {
+        "../Resources"
+    } else {
+        "resources"
+    });
+    let installer = resources.join("install_reconstruction.py");
+    ensure!(
+        installer.is_file(),
+        "AI reconstruction requires setup. In a source checkout run python3 tools/install_reconstruction.py"
+    );
+    let uv = bin.join(if cfg!(windows) { "uv.exe" } else { "uv" });
+    let mut command = Command::new(&uv);
+    command
+        .args(["run", "--no-project", "--no-config", "--python", "3.12"])
+        .arg(installer)
+        .env("RAWPUPPY_UV", uv)
+        .env_remove("VIRTUAL_ENV");
+    Ok(command)
+}
+
+fn setup_lock(install: &Path) -> Result<File> {
+    fs::create_dir_all(install)?;
+    lock_file(&install.join("setup.lock"))
+}
+
+pub fn setup_reconstruction(options: &[std::ffi::OsString]) -> Result<()> {
+    let mut command = setup_command()?;
+    let _lock = setup_lock(&crate::models::cache_dir()?.join("corpus"))?;
+    let status = command
+        .args(options)
+        .status()
+        .context("Starting the bundled RAW installer")?;
+    ensure!(
+        status.success(),
+        "Reconstruction installer exited with {status}"
+    );
+    Ok(())
+}
+
+fn installed_profile(root: &Path, progress: &mut impl FnMut(Progress)) -> Result<Vec<u8>> {
+    let profile = root.join("profile.json");
+    match fs::read(&profile) {
+        Ok(bytes) => return Ok(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    let mut command = setup_command()?;
+    progress(Progress::Installing);
+    let install = root.parent().context("Missing runtime directory")?;
+    let _lock = setup_lock(install)?;
+    if profile.is_file() {
+        return Ok(fs::read(profile)?);
+    }
+    let path = install.join("setup.log");
+    eprintln!(
+        "Preparing RAW processing for first use. Setup log: {}",
+        path.display()
+    );
+    let log = File::create(&path)?;
+    let status = command
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .status()
+        .context("Starting the bundled RAW installer")?;
+    ensure!(
+        status.success(),
+        "RAW setup failed. Check your internet connection and see {}. Run rawpuppy setup-reconstruction to retry.",
+        path.display()
+    );
+    Ok(fs::read(profile)?)
+}
+
 #[derive(Serialize)]
 struct Parameters {
     #[serde(skip_serializing_if = "ReconstructionPreset::is_fast")]
@@ -135,7 +228,7 @@ fn infer(
     parameters: &Parameters,
     bayer: &[f32],
     deferred_input: bool,
-    progress: &mut impl FnMut([usize; 2]),
+    progress: &mut impl FnMut(Progress),
 ) -> Result<BufReader<TcpStream>> {
     let write_input = || fs::write(job.join("bayer"), bytemuck::cast_slice(bayer));
     if !deferred_input {
@@ -177,7 +270,7 @@ fn infer(
             continue;
         }
         if let Some(tiles) = reply.get("tiles") {
-            progress(serde_json::from_value(tiles.clone())?);
+            progress(Progress::Tiles(serde_json::from_value(tiles.clone())?));
             continue;
         }
         if let Some(error) = reply.get("error") {
@@ -280,7 +373,7 @@ pub(crate) fn reconstruct_with_progress(
     hot: bool,
     iso: u32,
     preset: ReconstructionPreset,
-    mut progress: impl FnMut([usize; 2]),
+    mut progress: impl FnMut(Progress),
 ) -> Result<SensorImage> {
     let cfa = source.cfa.as_ref().context("Missing Bayer pattern")?;
     ensure!(
@@ -326,9 +419,7 @@ pub(crate) fn reconstruct_with_progress(
         "Unsupported Bayer pattern"
     );
     let root = crate::models::cache_dir()?.join("corpus").join(RELEASE);
-    let profile = fs::read(root.join("profile.json")).context(
-        "AI reconstruction has not been prepared. Run rawpuppy setup-reconstruction (source builds: python3 tools/install_reconstruction.py) once",
-    )?;
+    let profile = installed_profile(&root, &mut progress)?;
     let manifest: serde_json::Value = serde_json::from_slice(&profile)?;
     let profile = &manifest["presets"][preset.key()];
     ensure!(
@@ -353,7 +444,7 @@ pub(crate) fn reconstruct_with_progress(
         if let Some(data) = cached(&entry, size) {
             data
         } else {
-            progress([0, 0]);
+            progress(Progress::Tiles([0, 0]));
             let job = tempfile::Builder::new().prefix("job-").tempdir_in(&root)?;
             let _lease = lock_file(&job.path().join("live.lock"))?;
             // Closing this socket returns the worker's memory reservation after

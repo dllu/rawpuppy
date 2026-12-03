@@ -1,4 +1,5 @@
 Rawpuppy
+Built with DINOv3
 
 Linux
   Extract the whole tar.gz and launch ./rawpuppy from the extracted folder.
@@ -15,23 +16,20 @@ macOS
 Windows
   Extract the entire ZIP, then double-click rawpuppy.exe. Choose arm64 for
   Windows on Arm and x86_64 for Intel or AMD processors. Preview builds are
-  unsigned. Keep the resources folder beside the executable.
+  unsigned. Keep uv.exe and the resources folder beside rawpuppy.exe.
 
 Opening a photo
-  Drop a photo onto the open editor. JPEG, TIFF, PNG and EXR work immediately.
-  Run the one-time setup below before opening your first Bayer RAW.
-
-  Install uv from https://docs.astral.sh/uv/getting-started/installation/
-  and obtain access to the DINOv3 backbone at
-  https://huggingface.co/facebook/dinov3-convnext-small-pretrain-lvd1689m
-  Sign in with an authorized Hugging Face account or set HF_TOKEN for setup.
-  Then run the command for your download in a terminal.
+  Drop your photo onto the editor. Your first Bayer RAW starts a one-time
+  download of Python and the compute libraries for your hardware. Allow several
+  minutes, an internet connection and several GB of disk space. Fast, Quality
+  and their shared DINOv3 weights are already in the download. You can also
+  prepare the runtime ahead of time from a terminal.
 
     Linux      ./rawpuppy setup-reconstruction
     macOS      /Applications/Rawpuppy.app/Contents/MacOS/rawpuppy setup-reconstruction
     Windows    .\rawpuppy.exe setup-reconstruction
 
-  Setup downloads the models to your user cache and prepares them for your GPU.
+  Setup verifies the weights and prepares the models in your user cache.
   On Windows Arm, setup selects the native PyTorch CPU wheel.
   After setup, edit offline.
 

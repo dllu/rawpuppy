@@ -147,7 +147,7 @@ struct Editor {
     busy_activity: Option<activity::TaskActivity>,
     cancelled_op: Option<ErrorScope>,
     export_activity: Option<activity::ExportActivity>,
-    reconstruction_progress: Option<[usize; 2]>,
+    reconstruction_progress: Option<crate::corpus::Progress>,
     ai_stale_cache: Option<(u64, u64, bool)>,
     status: String,
     error: Option<String>,

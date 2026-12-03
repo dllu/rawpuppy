@@ -1,5 +1,7 @@
 # Rawpuppy
 
+**Built with DINOv3**
+
 A minimal, opinionated, non-destructive RAW photo editor in Rust. One photo,
 a fixed processing order, and edits saved automatically as `photo.raf.rawpuppy.xmp` independently
 of other editors. Development is ongoing; current capabilities and remaining
@@ -31,7 +33,7 @@ and estimation from the whole image or a drawn neutral box.
 
 Download a native Linux or Windows package for x86_64 or arm64, or the Apple
 Silicon Mac disk image. Extract the archive or drag the Mac app into Applications.
-For Bayer RAW, install uv and run the included `setup-reconstruction` command once.
+Open a Bayer RAW to start editing. The package includes the model weights. First use downloads the accelerator runtime and prepares both presets.
 [Downloads and package instructions](docs/distribution.md)
 
 Building from source requires a recent stable Rust toolchain and Little CMS 2 development libraries
@@ -42,8 +44,7 @@ Bayer RAW editing uses AI joint demosaicing and denoising. **Fast** is the defau
 Choose **Quality** under **Sensor** for fine detail or a large print.
 On a GB10, open each photo in its own editor window or launch multiple exports.
 They share a memory-aware queue for up to four parallel reconstructions.
-Install uv, obtain access to its DINOv3 backbone, then run the one-time setup
-before opening a RAW. Setup selects the local accelerator and primes its plans.
+For a source build, install uv and run the one-time setup below. It retrieves the verified models from public release assets and prepares the local accelerator.
 [Model setup and device support](docs/learned-reconstruction.md)
 
 ```sh

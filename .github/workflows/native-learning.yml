@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       verify_corpus:
-        description: Run the installed AI reconstruction model (uses CORPUS_HF_TOKEN)
+        description: Run the installed AI reconstruction model
         type: boolean
         default: false
 env:
@@ -79,13 +79,10 @@ jobs:
       - name: Verify AI reconstruction
         if: github.event_name == 'workflow_dispatch' && inputs.verify_corpus
         shell: bash
-        env:
-          HF_TOKEN: ${{ secrets.CORPUS_HF_TOKEN }}
         run: |
           unset LIBTORCH_USE_PYTORCH LD_LIBRARY_PATH DYLD_LIBRARY_PATH
           python -m pip install uv
           python tools/install_reconstruction.py
-          unset HF_TOKEN
           cargo test --locked --test sensor_cleanup -- --ignored --nocapture
       - name: Native scheduler and layer tests
         run: cargo test --features moebius,sam3 -j 2 --locked

@@ -247,8 +247,8 @@ impl Editor {
     pub(super) fn canvas_activity_strip(&self, ui: &mut egui::Ui, area: Rect) {
         let fraction = if let Some(task) = &self.busy_activity {
             Some(task.fraction)
-        } else if let Some([done, total]) = self.reconstruction_progress {
-            Some((total > 0).then(|| done as f32 / total as f32))
+        } else if let Some(progress) = self.reconstruction_progress {
+            Some(progress.fraction())
         } else if self
             .preview_flight
             .as_ref()
@@ -363,9 +363,9 @@ impl Editor {
         }
 
         // 2. AI reconstruction tile progress.
-        if let Some([done, total]) = self.reconstruction_progress {
+        if let Some(progress) = self.reconstruction_progress {
             let pos = Pos2::new(area.right() - 14., area.top() + 14.);
-            let fraction = (total > 0).then(|| done as f32 / total as f32);
+            let fraction = progress.fraction();
             egui::Area::new(egui::Id::new("joint-ai-progress-pill"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(pos)
@@ -381,13 +381,17 @@ impl Editor {
                             ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
-                                    let text = if total == 0 {
-                                        "Preparing AI reconstruction…".into()
-                                    } else {
-                                        format!(
+                                    let text = match progress {
+                                        crate::corpus::Progress::Installing => {
+                                            "Installing RAW processing for first use…".into()
+                                        }
+                                        crate::corpus::Progress::Tiles([_, 0]) => {
+                                            "Preparing AI reconstruction…".into()
+                                        }
+                                        crate::corpus::Progress::Tiles([done, total]) => format!(
                                             "{:?} reconstruction · {done}/{total}",
                                             self.edits.raw.reconstruction_preset
-                                        )
+                                        ),
                                     };
                                     ui.label(egui::RichText::new(text).small().strong());
                                 });

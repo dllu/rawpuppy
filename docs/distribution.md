@@ -1,6 +1,6 @@
 # Distributing Rawpuppy
 
-The **Distribution packages** workflow builds on five native GitHub runners. Run it manually for a test build. Download the artifact for your OS and CPU, unzip the GitHub artifact wrapper, and follow INSTALL.txt inside the package or disk image. For a release, use a tag matching the manifest version, such as `v0.1.0`. After all five packaged executables pass their smoke tests, the workflow assembles a draft release with standalone downloads, a matching source archive and SHA256SUMS. Publish the draft when ready. [Distribution workflow and test downloads](https://github.com/dllu/rawpuppy/actions/workflows/packages.yml) · [Tagged releases](https://github.com/dllu/rawpuppy/releases)
+The **Distribution packages** workflow builds on five native GitHub runners. Run it manually for a test build. Download the artifact for your OS and CPU, unzip the GitHub artifact wrapper, and follow INSTALL.txt inside the package or disk image. For a release, use a tag matching the manifest version, such as `v0.1.1`. After all five packaged executables pass their smoke tests, the workflow assembles a draft release with standalone downloads, a matching source archive and SHA256SUMS. Publish the draft when ready. [Distribution workflow and test downloads](https://github.com/dllu/rawpuppy/actions/workflows/packages.yml) · [Tagged releases](https://github.com/dllu/rawpuppy/releases)
 
 | Download | Platform | Photo compositor |
 | --- | --- | --- |
@@ -14,15 +14,15 @@ CUDA loads from the user's driver and toolkit at runtime. Windows on Arm needs a
 
 ## Build a test download
 
-From a checkout, install a stable Rust toolchain, a platform C/C++ compiler and Python 3.12+ with pip. Linux build hosts need pkg-config, Wayland and xkbcommon development packages. The distribution runners use Ubuntu 22.04 to set the glibc baseline. Local builds inherit the host's libc. On macOS, use Xcode command line tools. Windows uses the native MSVC toolchain. The packager builds the editor for the host architecture and builds the reconstruction wheel from this checkout.
+From a checkout, install a stable Rust toolchain, a platform C/C++ compiler and Python 3.12+ with pip. Linux build hosts need pkg-config, Wayland and xkbcommon development packages. The distribution runners use Ubuntu 22.04 to set the glibc baseline. Local builds inherit the host's libc. On macOS, use Xcode command line tools. Windows uses the native MSVC toolchain. The packager builds the editor and reconstruction wheel, fetches the native uv wheel, and verifies the public DINOv3 and Quality assets. All model weights ship in the application download alongside their licenses. First open installs the compute runtime. Explicit `setup-reconstruction` performs the same setup ahead of time. [DINOv3 model release](https://github.com/dllu/rawpuppy/releases/tag/dinov3-4210200)
 
 ```sh
 python3 packaging/build.py
-python3 packaging/smoke.py target/packages/rawpuppy-0.1.0-linux-arm64.tar.gz
+python3 packaging/smoke.py target/packages/rawpuppy-0.1.1-linux-arm64.tar.gz
 packaging/source.sh
 ```
 
-The smoke test needs uv on PATH. It mounts or extracts the final download, runs the CLI from an unrelated directory, checks the packaged setup command and Fast weights, and exports a photograph. On physical hardware, add `--backend cuda` or `--backend metal`; an explicit selection reports a failure if that device cannot render. Use `--photo /path/to/photo.raf` to exercise an installed Bayer runtime. Versioned binary downloads should travel with the matching source kit and component licenses.
+The smoke test uses the bundled uv executable. It mounts or extracts the final download, runs the CLI from an unrelated directory, checks the packaged setup command and Fast weights, and exports a photograph. On physical hardware, add `--backend cuda` or `--backend metal`; an explicit selection reports a failure if that device cannot render. Use `--photo /path/to/photo.raf` to exercise an installed Bayer runtime. Versioned binary downloads should travel with the matching source kit and component licenses.
 
 ## Rebuild or relink from the source kit
 

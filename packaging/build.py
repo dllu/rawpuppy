@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,6 +59,35 @@ def write_notices(packages, resources):
                     file=out,
                 )
             print(file=out)
+
+
+def bundle_uv(temp, bin_dir, resources):
+    # The native wheel provides the standalone executable and its license texts.
+    run(
+        sys.executable,
+        "-m",
+        "pip",
+        "download",
+        "--no-deps",
+        "--only-binary=:all:",
+        "-d",
+        temp,
+        "uv==0.13.12",
+    )
+    (wheel,) = temp.glob("uv-*.whl")
+    exe = "uv.exe" if sys.platform == "win32" else "uv"
+    with zipfile.ZipFile(wheel) as z:
+        (entry,) = [name for name in z.namelist() if name.endswith("/scripts/" + exe)]
+        with z.open(entry) as src, (bin_dir / exe).open("wb") as out:
+            shutil.copyfileobj(src, out)
+        (bin_dir / exe).chmod(0o755)
+        notices = resources / "licenses/uv"
+        notices.mkdir()
+        for name in z.namelist():
+            if ".dist-info/licenses/" in name or name.endswith(".cyclonedx.json"):
+                (notices / Path(name).name).write_bytes(z.read(name))
+    if sys.platform == "darwin":
+        run("codesign", "--force", "--sign", "-", bin_dir / exe)
 
 
 def build(output):
@@ -157,6 +187,8 @@ def build(output):
         )
         run(sys.executable, "-m", "pip", "wheel", "--no-deps", "-w", resources, project)
         write_notices(metadata["packages"], resources)
+        bundle_uv(temp, bin_dir, resources)
+        run(sys.executable, "-m", "runtime.rawpuppy_corpus.weights", resources)
         shutil.copyfile(ROOT / "packaging/INSTALL.md", folder / "INSTALL.txt")
         if mac:
             run("codesign", "--force", "--sign", "-", app)

@@ -47,18 +47,38 @@ def unpack(archive, temp):
         yield folder / exe, folder / "resources"
 
 
-def smoke(archive, backend, photo):
+def smoke(archive, backend, photo, first_run=False):
     with tempfile.TemporaryDirectory() as scratch:
         temp = Path(scratch)
         with unpack(archive.resolve(), temp) as (exe, resources):
+            env = os.environ.copy()
+            if first_run:
+                env.pop("HF_TOKEN", None)
+                env.pop("HUGGING_FACE_HUB_TOKEN", None)
+                env.update(
+                    XDG_CACHE_HOME=str(temp / "cache"),
+                    HF_HOME=str(temp / "empty-hub"),
+                    HF_HUB_OFFLINE="1",
+                    HF_HUB_DISABLE_IMPLICIT_TOKEN="1",
+                )
 
             def call(*args):
-                return subprocess.check_output([exe, *args], cwd=temp, text=True)
+                try:
+                    return subprocess.check_output(
+                        [exe, *args], cwd=temp, text=True, env=env
+                    )
+                except subprocess.CalledProcessError:
+                    log = temp / "cache/rawpuppy/corpus/setup.log"
+                    if first_run and log.is_file():
+                        print(
+                            log.read_text(encoding="utf-8", errors="replace")[-6000:],
+                            flush=True,
+                        )
+                    raise
 
             print(call("--version").strip())
             json.loads(call("recipe"))
             assert "LensFun" in call("lensfun-licenses")
-            assert "--torch-backend" in call("setup-reconstruction", "--help")
             (wheel,) = resources.glob("rawpuppy_corpus-*.whl")
             with (
                 zipfile.ZipFile(wheel) as whl,
@@ -67,8 +87,38 @@ def smoke(archive, backend, photo):
                 assert hashlib.file_digest(weights, "sha256").hexdigest() == (
                     "8bc0a42fb0a27f6d7c629ab1d420404ac0ce41721a24418c80828c0c72507e8d"
                 )
+            archive_path = resources / "dinov3-convnext-small.zip"
+            with archive_path.open("rb") as f:
+                assert (
+                    hashlib.file_digest(f, "sha256").hexdigest()
+                    == "df304496c150b4d88dbb8c90e50ed97c5958e4de2388eb2dbf1168dc9d18456a"
+                )
+            with (resources / "quality.safetensors").open("rb") as f:
+                assert (
+                    hashlib.file_digest(f, "sha256").hexdigest()
+                    == "9da928ef223df245d283932d8d56688784b9dd327a7d722fe7f7559648ba1d09"
+                )
+            if first_run:
+                photo = (
+                    Path(__file__).resolve().parents[1] / "tests/data/package-bayer.dng"
+                )
             output = temp / "preview.png"
             call("--backend", backend, "export", photo, output, "--max-edge", "128")
+            if first_run:
+                assert (temp / "cache/rawpuppy/corpus/setup.log").is_file()
+                call(
+                    "--backend",
+                    backend,
+                    "export",
+                    photo,
+                    temp / "quality.png",
+                    "--reconstruction",
+                    "quality",
+                )
+                assert (
+                    (temp / "quality.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+                )
+            assert "--torch-backend" in call("setup-reconstruction", "--help")
             assert output.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
 
@@ -84,5 +134,10 @@ if __name__ == "__main__":
         default=Path(__file__).resolve().parents[1]
         / "docs/images/standard-london-before.jpg",
     )
+    args.add_argument(
+        "--first-run",
+        action="store_true",
+        help="Open the Bayer fixture with a clean model cache and the Hugging Face Hub offline",
+    )
     options = args.parse_args()
-    smoke(options.archive, options.backend, options.photo.resolve())
+    smoke(options.archive, options.backend, options.photo.resolve(), options.first_run)

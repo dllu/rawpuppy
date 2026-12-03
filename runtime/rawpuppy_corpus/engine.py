@@ -26,10 +26,11 @@ from .tiles import (
     positions,
 )
 from .vst import GeneralizedAnscombe, fused_table_inverse
+from .weights import QUALITY_HASH
 
 CHECKPOINTS = {
     "fast": "8bc0a42fb0a27f6d7c629ab1d420404ac0ce41721a24418c80828c0c72507e8d",
-    "quality": "9da928ef223df245d283932d8d56688784b9dd327a7d722fe7f7559648ba1d09",
+    "quality": QUALITY_HASH,
 }
 
 

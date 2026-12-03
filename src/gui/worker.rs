@@ -81,7 +81,7 @@ pub(super) enum Work {
 pub(super) enum Reply {
     Reconstruction {
         id: u64,
-        tiles: [usize; 2],
+        progress: crate::corpus::Progress,
     },
     Opened {
         id: u64,
@@ -314,8 +314,8 @@ pub(super) fn worker_with_progress(
                 let prepared = renderer.prepare_source_with_progress(
                     image.clone(),
                     &preview_edits,
-                    |tiles| {
-                        let _ = tx.send(Reply::Reconstruction { id, tiles });
+                    |progress| {
+                        let _ = tx.send(Reply::Reconstruction { id, progress });
                         ctx.request_repaint();
                     },
                 )?;
