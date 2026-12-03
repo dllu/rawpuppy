@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -43,12 +44,24 @@ def install():
     if not python.is_file():
         subprocess.run([uv, "venv", "--python", "3.12", venv], check=True)
     pip = [uv, "pip", "install", "--python", python]
-    package = Path(__file__).resolve().parents[1] / "runtime"
+    # Release bundles carry a wheel so setup also works from a read-only app.
+    installer = Path(__file__).resolve()
+    wheels = list(installer.parent.glob("rawpuppy_corpus-*.whl"))
+    if len(wheels) == 1:
+        package = wheels[0]
+    elif installer.parent.name == "tools" and not wheels:
+        package = installer.parents[1] / "runtime"
+    else:
+        raise SystemExit("Expected one reconstruction wheel beside the installer.")
+    backend = args.torch_backend
+    if backend == "auto" and os.name == "nt" and platform.machine().lower() == "arm64":
+        # The pinned torch release publishes only CPU wheels for native Windows Arm.
+        backend = "cpu"
     subprocess.run(
         [
             *pip,
             "--torch-backend",
-            args.torch_backend,
+            backend,
             "--reinstall-package",
             "rawpuppy-corpus",
             package,

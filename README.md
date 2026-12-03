@@ -29,7 +29,12 @@ and estimation from the whole image or a drawn neutral box.
 
 </details>
 
-Requires a recent stable Rust toolchain and Little CMS 2 development libraries
+Download a native Linux or Windows package for x86_64 or arm64, or the Apple
+Silicon Mac disk image. Extract the archive or drag the Mac app into Applications.
+For Bayer RAW, install uv and run the included `setup-reconstruction` command once.
+[Downloads and package instructions](docs/distribution.md)
+
+Building from source requires a recent stable Rust toolchain and Little CMS 2 development libraries
 (`liblcms2-dev` on Debian/Ubuntu; `brew install little-cms2` on macOS).
 Linux X11 windows also require `libxkbcommon-x11-0` at runtime.
 

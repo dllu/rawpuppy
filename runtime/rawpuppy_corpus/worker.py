@@ -128,7 +128,7 @@ def reconstruct_photo(directory, request, installed, conn):
             _engine = None
             from .engine import Engine
 
-            device_changed = "Compute device changed. Run python3 tools/install_reconstruction.py again"
+            device_changed = "Compute device changed. Run rawpuppy setup-reconstruction (source builds: python3 tools/install_reconstruction.py) again"
             if installed.get("device") == "NVIDIA GB10" and (
                 not torch.cuda.is_available()
                 or torch.cuda.get_device_name() != "NVIDIA GB10"
@@ -165,7 +165,7 @@ def serve_photo(conn, request, root, profiles, budget):
     installed = profiles[preset]
     if installed.get("reconstruction_version") != RECONSTRUCTION_VERSION:
         raise RuntimeError(
-            "Run python3 tools/install_reconstruction.py to update AI reconstruction"
+            "Run rawpuppy setup-reconstruction (source builds: python3 tools/install_reconstruction.py) to update AI reconstruction"
         )
 
     size = working_bytes(request, installed["tile"]) if budget else 0

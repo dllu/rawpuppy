@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use rawpuppy::{
     color::OutputSpace,
@@ -32,6 +32,13 @@ enum Command {
         /// Prefer native extended-linear HDR presentation, with SDR fallback.
         #[arg(long)]
         hdr: bool,
+    },
+    /// Install or update the Bayer RAW runtime for this user (requires uv).
+    #[command(disable_help_flag = true)]
+    SetupReconstruction {
+        /// Options passed to the reconstruction installer, including --help.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        options: Vec<std::ffi::OsString>,
     },
     /// Decode and inspect camera calibration and dimensions.
     Inspect { input: PathBuf },
@@ -135,6 +142,32 @@ fn main() -> Result<()> {
             display_profile,
             hdr,
         } => rawpuppy::gui::run(input, display_profile, cli.backend, hdr)?,
+        Command::SetupReconstruction { options } => {
+            let exe = std::env::current_exe()?;
+            let bin = exe
+                .parent()
+                .context("Cannot locate the application directory")?;
+            let resources = if cfg!(target_os = "macos") {
+                bin.join("../Resources")
+            } else {
+                bin.join("resources")
+            };
+            let installer = resources.join("install_reconstruction.py");
+            ensure!(
+                installer.is_file(),
+                "Cannot find the bundled reconstruction installer. In a source checkout, run python3 tools/install_reconstruction.py"
+            );
+            let status = std::process::Command::new("uv")
+                .args(["run", "--no-project", "--python", "3.12"])
+                .arg(installer)
+                .args(options)
+                .status()
+                .context("Starting the reconstruction installer. Install uv and make it available on PATH")?;
+            ensure!(
+                status.success(),
+                "Reconstruction installer exited with {status}"
+            );
+        }
         Command::LensfunLicenses => print!(
             "{}",
             concat!(

@@ -106,7 +106,7 @@ fn worker(root: &Path) -> Result<BufReader<TcpStream>> {
     }
     let mut child = command.spawn().with_context(|| {
         format!(
-            "Starting AI reconstruction at {}. Run python3 tools/install_reconstruction.py once",
+            "Starting AI reconstruction at {}. Run rawpuppy setup-reconstruction (source builds: python3 tools/install_reconstruction.py) once",
             python.display()
         )
     })?;
@@ -189,7 +189,7 @@ fn infer(
             .context("Invalid AI reconstruction response")?;
         ensure!(
             reply["reconstruction_version"].as_u64() == Some(BAYER_RECONSTRUCTION_VERSION.into()),
-            "AI reconstruction worker is out of date. Run python3 tools/install_reconstruction.py"
+            "AI reconstruction worker is out of date. Run rawpuppy setup-reconstruction (source builds: python3 tools/install_reconstruction.py)"
         );
         ensure!(
             reply["preset"].as_str() == Some(parameters.preset.key()),
@@ -327,13 +327,13 @@ pub(crate) fn reconstruct_with_progress(
     );
     let root = crate::models::cache_dir()?.join("corpus").join(RELEASE);
     let profile = fs::read(root.join("profile.json")).context(
-        "AI reconstruction has not been prepared. Run python3 tools/install_reconstruction.py once",
+        "AI reconstruction has not been prepared. Run rawpuppy setup-reconstruction (source builds: python3 tools/install_reconstruction.py) once",
     )?;
     let manifest: serde_json::Value = serde_json::from_slice(&profile)?;
     let profile = &manifest["presets"][preset.key()];
     ensure!(
         profile["reconstruction_version"].as_u64() == Some(BAYER_RECONSTRUCTION_VERSION.into()),
-        "Run python3 tools/install_reconstruction.py to update AI reconstruction"
+        "Run rawpuppy setup-reconstruction (source builds: python3 tools/install_reconstruction.py) to update AI reconstruction"
     );
     let profile = serde_json::to_vec(profile)?;
     let mut hash = blake3::Hasher::new();
