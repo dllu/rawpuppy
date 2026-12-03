@@ -59,7 +59,14 @@ fn setup_command() -> Result<Command> {
 }
 
 fn setup_lock(install: &Path) -> Result<File> {
-    fs::create_dir_all(install)?;
+    let mut directory = fs::DirBuilder::new();
+    directory.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directory.mode(0o700);
+    }
+    directory.create(install)?;
     lock_file(&install.join("setup.lock"))
 }
 

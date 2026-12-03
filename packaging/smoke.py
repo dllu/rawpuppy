@@ -105,7 +105,10 @@ def smoke(archive, backend, photo, first_run=False):
             output = temp / "preview.png"
             call("--backend", backend, "export", photo, output, "--max-edge", "128")
             if first_run:
-                assert (temp / "cache/rawpuppy/corpus/setup.log").is_file()
+                corpus = temp / "cache/rawpuppy/corpus"
+                assert (corpus / "setup.log").is_file()
+                if os.name == "posix":
+                    assert corpus.stat().st_mode & 0o077 == 0
                 call(
                     "--backend",
                     backend,
