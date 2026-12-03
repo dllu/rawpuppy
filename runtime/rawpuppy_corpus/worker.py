@@ -36,7 +36,14 @@ def develop(engine, directory, spec, progress):
     left, top = spec["origin"]
     width, height = spec["active"]
     phases = np.array(spec["colors"]).reshape(2, 2)
-    raw = np.memmap(directory / "bayer", dtype=np.float32, mode="c", shape=(h, w))
+    if os.name == "nt":
+        # Views retained by a tensor, callback or traceback can outlive this attempt.
+        # Read into the array directly so none of those views can pin a Windows file.
+        raw = np.fromfile(directory / "bayer", dtype=np.float32, count=h * w).reshape(
+            h, w
+        )
+    else:
+        raw = np.memmap(directory / "bayer", dtype=np.float32, mode="c", shape=(h, w))
     if spec["hot"]:
         # Read all neighbors from the immutable observation. Strip processing avoids
         # a full allocation for each of the four neighbor planes on a 100 MP frame.

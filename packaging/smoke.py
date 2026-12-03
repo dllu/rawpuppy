@@ -102,9 +102,17 @@ def smoke(archive, backend, photo, first_run=False):
 
             def call(*args):
                 try:
-                    return subprocess.check_output(
-                        [exe, *args], cwd=temp, text=True, env=env
+                    # Exports write their result to disk. A Windows launcher can
+                    # keep an inherited output pipe open while the worker is idle.
+                    result = subprocess.run(
+                        [exe, *args],
+                        cwd=temp,
+                        text=True,
+                        env=env,
+                        check=True,
+                        stdout=None if "export" in args else subprocess.PIPE,
                     )
+                    return result.stdout
                 except subprocess.CalledProcessError:
                     log = temp / "cache/rawpuppy/corpus/setup.log"
                     if first_run and log.is_file():
