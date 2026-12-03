@@ -51,6 +51,14 @@ impl Renderer {
     pub fn new(backend: Backend) -> Self {
         Self::with_cuda_memory(backend, CudaMemoryMode::Auto)
     }
+    #[cfg(all(test, feature = "gpu"))]
+    pub(crate) fn with_test_gpu(backend: Backend, gpu: crate::gpu::GpuRenderer) -> Self {
+        Self {
+            initialized: true,
+            gpu: Some(gpu),
+            ..Self::new(backend)
+        }
+    }
     pub fn with_cuda_memory(backend: Backend, cuda_memory: CudaMemoryMode) -> Self {
         #[cfg(not(feature = "gpu"))]
         let _ = cuda_memory;

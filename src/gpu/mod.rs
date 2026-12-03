@@ -14,7 +14,7 @@ use crate::{
     input::{SensorImage, pixel_count},
     pipeline::{Pipeline, Rendered},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use cubecl::{prelude::*, server::Handle};
 use std::sync::{Arc, OnceLock};
 
@@ -57,6 +57,7 @@ pub enum GpuRenderer {
 
 pub struct Session<R: Runtime> {
     client: ComputeClient<R>,
+    workgroup_size: u32,
     source: Option<Arc<SensorImage>>,
     input: Option<Handle>,
     agx_lattice: Option<Handle>,
@@ -296,6 +297,24 @@ fn output_tile_dimensions(
     dims[27] = count as u32;
 }
 
+fn check_empty_frame(pipeline: &Pipeline<'_>, view: View, pixels: &[[f32; 4]]) -> Result<()> {
+    if pixels.iter().any(|p| p[3] > 0.) {
+        return Ok(());
+    }
+    // A viewport can legitimately contain only gaps. Check the same center
+    // pixel as the shader before sending a fully transparent result to the UI.
+    let [left, top, width, height] = view.region;
+    let center = [
+        (width / view.width as f32).mul_add((view.width / 2) as f32 + 0.5, left),
+        (height / view.height as f32).mul_add((view.height / 2) as f32 + 0.5, top),
+    ];
+    ensure!(
+        pipeline.sample(center)[3] == 0.,
+        "GPU returned a transparent frame where the photo is visible"
+    );
+    Ok(())
+}
+
 struct ShaderArguments {
     params: Vec<f32>,
     dims: Vec<u32>,
@@ -468,8 +487,13 @@ impl ShaderArguments {
 
 impl<R: Runtime> Session<R> {
     fn new(client: ComputeClient<R>) -> Self {
+        let hardware = &client.properties().hardware;
+        let workgroup_size = 256
+            .min(hardware.max_units_per_cube)
+            .min(hardware.max_cube_dim.0);
         Self {
             client,
+            workgroup_size,
             source: None,
             input: None,
             agx_lattice: None,
@@ -580,7 +604,7 @@ impl<R: Runtime> Session<R> {
             let parameters = self.client.create_from_slice(bytemuck::cast_slice(&params));
             let dimensions = self.client.create_from_slice(bytemuck::cast_slice(&dims));
             let output = self.client.empty(tile_count * 16);
-            let groups = (tile_count as u32).div_ceil(256);
+            let groups = (tile_count as u32).div_ceil(self.workgroup_size);
             let gx = groups.min(65535);
             let gy = groups.div_ceil(gx);
             // SAFETY: all arrays remain live through readback; input/metadata lengths are
@@ -589,7 +613,7 @@ impl<R: Runtime> Session<R> {
                 kernel::render::launch_unchecked::<R>(
                     &self.client,
                     CubeCount::Static(gx, gy, 1),
-                    CubeDim::new_1d(256),
+                    CubeDim::new_1d(self.workgroup_size),
                     ArrayArg::from_raw_parts(
                         self.input.as_ref().unwrap().clone(),
                         image.data.len(),
@@ -607,6 +631,9 @@ impl<R: Runtime> Session<R> {
                 );
             }
             let bytes = self.client.read_one(output)?;
+            // wgpu readback submits the copy but leaves kernel launch errors queued.
+            // Check the same stream before accepting a correctly sized, unwritten tile.
+            self.client.flush().context("GPU photo kernel failed")?;
             let values = bytemuck::try_cast_slice::<u8, [f32; 4]>(&bytes)
                 .map_err(|e| anyhow::anyhow!("GPU output alignment: {e}"))?;
             ensure!(
@@ -615,6 +642,7 @@ impl<R: Runtime> Session<R> {
             );
             pixels.extend_from_slice(values);
         }
+        check_empty_frame(&pipeline, view, &pixels)?;
         Ok(Rendered {
             width,
             height,
@@ -626,6 +654,67 @@ impl<R: Runtime> Session<R> {
 #[cfg(test)]
 mod selection_tests {
     use super::*;
+
+    #[test]
+    fn empty_gpu_frame_is_valid_only_when_the_reference_pixel_is_a_gap() {
+        let source = SensorImage::from_rgb(3, 2, vec![0.; 18]).unwrap();
+        let edits = Edits::default();
+        let pipeline = Pipeline::compile(&source, &edits).unwrap();
+        let view = View {
+            region: crate::geometry::FULL_FRAME,
+            width: 3,
+            height: 2,
+            tile_bytes: 96,
+        };
+        let empty = [[0.; 4]; 6];
+        assert!(check_empty_frame(&pipeline, view, &empty).is_err());
+        assert!(check_empty_frame(&pipeline, view, &[[0., 0., 0., 1.]; 6]).is_ok());
+        let gap = View {
+            region: [1.1, 0., 0.1, 1.],
+            ..view
+        };
+        assert!(check_empty_frame(&pipeline, gap, &empty).is_ok());
+    }
+
+    #[test]
+    #[ignore = "requires a working native Vulkan or Metal compute device"]
+    fn rejected_photo_dispatch_falls_back_in_auto_and_errors_in_explicit_mode() {
+        use crate::render::Renderer;
+
+        let client = wgpu_client(Backend::Auto).unwrap();
+        let rejected = || {
+            let mut session = Session::new(client.clone());
+            // Have the runtime reject this dispatch before it can write any pixels.
+            session.workgroup_size = client.properties().hardware.max_cube_dim.0 + 1;
+            GpuRenderer::Wgpu(session)
+        };
+        let source = Arc::new(
+            SensorImage::open(std::path::Path::new(
+                "docs/images/standard-london-before.jpg",
+            ))
+            .unwrap(),
+        );
+        let edits = Edits::default();
+        let native = if cfg!(target_os = "macos") {
+            Backend::Metal
+        } else {
+            Backend::Vulkan
+        };
+        let mut explicit = Renderer::with_test_gpu(native, rejected());
+        let error = explicit
+            .render(source.clone(), &edits, Some(48))
+            .unwrap_err();
+        assert!(error.to_string().contains("photo kernel"), "{error:#}");
+
+        let mut auto = Renderer::with_test_gpu(Backend::Auto, rejected());
+        let actual = auto.render(source.clone(), &edits, Some(48)).unwrap();
+        let cpu = Renderer::new(Backend::Cpu)
+            .render(source, &edits, Some(48))
+            .unwrap();
+        assert_eq!(actual.pixels, cpu.pixels);
+        assert!(actual.pixels.iter().all(|p| p[3] == 1.));
+        assert!(auto.label().starts_with("CPU"), "{}", auto.label());
+    }
 
     #[test]
     fn automatic_selection_keeps_cuda_and_reports_both_failures() {

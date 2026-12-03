@@ -64,7 +64,7 @@ jobs:
         run: |
           # Hosted runners have Vulkan, not an NVIDIA CUDA device.
           cargo test --no-default-features --features gpu --test gpu --test hdr --locked -- --ignored
-          cargo test --lib gpu::selection_tests::unavailable_or_panicking_cuda_still_renders_on_native_gpu -- --ignored
+          cargo test --lib gpu::selection_tests:: -- --ignored
           cargo test --example raw_color_fixture wide_prepared_rgb_gpu_preserves_absolute_coordinates --locked -- --ignored
           cargo test --lib gpu::tile_tests::tiny_output_bindings_preserve_global_coordinates_and_composed_edits -- --ignored
       - name: Automatic ICC discovery on isolated X11 display
@@ -79,6 +79,6 @@ jobs:
         run: |
           # Exercise Metal without including the CUDA-only integration tests.
           cargo test --no-default-features --features gpu --test gpu --test hdr --locked -- --ignored --nocapture
-          cargo test --lib gpu::selection_tests::unavailable_or_panicking_cuda_still_renders_on_native_gpu -- --ignored --nocapture
+          cargo test --lib gpu::selection_tests:: -- --ignored --nocapture
           cargo test --example raw_color_fixture wide_prepared_rgb_gpu_preserves_absolute_coordinates --locked -- --ignored
           cargo test --lib gpu::tile_tests::tiny_output_bindings_preserve_global_coordinates_and_composed_edits -- --ignored --nocapture
