@@ -23,7 +23,7 @@ python3 packaging/smoke.py target/packages/rawpuppy-0.1.4-linux-arm64.tar.gz
 packaging/source.sh
 ```
 
-The smoke test uses the bundled uv executable. It mounts or extracts the final download, runs the CLI from an unrelated directory, checks the packaged setup command and Fast weights, and exports a photograph. On physical hardware, add `--backend cuda` or `--backend metal`; an explicit selection reports a failure if that device cannot render. Use `--photo /path/to/photo.raf` to exercise an installed Bayer runtime. Versioned binary downloads should travel with the matching source kit and component licenses.
+The smoke test uses the bundled uv executable. It mounts or extracts the final download, runs the CLI from an unrelated directory, checks the packaged setup command and model weights, and exports a photograph. On physical hardware, add `--backend cuda` or `--backend metal`; an explicit selection reports a failure if that device cannot render. Use `--photo /path/to/photo.raf` to exercise an installed Bayer runtime. Versioned binary downloads should travel with the matching source kit and component licenses.
 
 ## Rebuild or relink from the source kit
 

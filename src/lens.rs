@@ -79,8 +79,9 @@ pub struct LensProfile {
     pub lensfun: Option<LensfunProfile>,
 }
 
-#[derive(Clone, Copy)]
-enum Calibration<E, P> {
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Calibration<E, P> {
     Embedded(E),
     Polynomial(P),
 }
@@ -93,6 +94,9 @@ impl<E, P> Calibration<E, P> {
         }
     }
 }
+
+/// Calibration on the observed green grid, before distortion or automatic framing.
+pub(crate) type CaSeed = Calibration<[RadialTable; 2], [[f32; 3]; 2]>;
 
 struct Selected<'a> {
     distortion: Option<Calibration<&'a RadialTable, [f32; 4]>>,
@@ -119,6 +123,20 @@ impl LensMode {
 }
 
 impl LensProfile {
+    pub(crate) fn ca_seed(&self, edits: &LensEdits) -> Result<Option<CaSeed>> {
+        if edits.mode == LensMode::Off || !edits.chromatic_aberration {
+            return Ok(None);
+        }
+        let calibration = self
+            .select(edits.mode, edits.overrides)
+            .tca
+            .context("No chromatic aberration calibration")?;
+        Ok(Some(match calibration {
+            Calibration::Embedded(tables) => Calibration::Embedded(tables.map(Clone::clone)),
+            Calibration::Polynomial(channels) => Calibration::Polynomial(channels),
+        }))
+    }
+
     pub fn has_chromatic_aberration(&self) -> bool {
         self.select(LensMode::Auto, LensPolynomials::default())
             .tca

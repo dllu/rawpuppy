@@ -31,6 +31,7 @@ from .weights import QUALITY_HASH
 CHECKPOINTS = {
     "fast": "8bc0a42fb0a27f6d7c629ab1d420404ac0ce41721a24418c80828c0c72507e8d",
     "quality": QUALITY_HASH,
+    "direct-ca": "288d93c4792f3050c33792cde8278afae80e9efe2335e20fd1a33c17e2ab71f7",
 }
 
 
@@ -116,6 +117,11 @@ class Corpus(nn.Module):
         return vst.inverse(prediction.float() * span + offset)
 
 
+def iso_noise(iso):
+    # Nominal shot coefficient and read variance for normalized sensor samples.
+    return 2e-7 * iso, (4e-7 * iso) ** 2
+
+
 class Engine:
     def __init__(
         self,
@@ -129,7 +135,9 @@ class Engine:
         cpu_only=False,
     ):
         torch.set_num_threads(4)
-        torch.set_float32_matmul_precision("highest" if cpu_only else "high")
+        torch.set_float32_matmul_precision(
+            "highest" if cpu_only or preset == "direct-ca" else "high"
+        )
         if cpu_only:
             device = "cpu"
         elif torch.cuda.is_available():
@@ -144,12 +152,24 @@ class Engine:
         fast = preset == "fast"
         self.device = torch.device(device)
         self.trt = bool(
-            trt
+            preset != "direct-ca"
+            and trt
             and device == "cuda"
             and torch.version.cuda
             and importlib.util.find_spec("tensorrt")
         )
         self.fused = bool(self.trt and importlib.util.find_spec("triton"))
+        self.label = (
+            "TensorRT"
+            if self.trt
+            else ("ROCm" if torch.version.hip and device == "cuda" else device)
+        )
+        if preset == "direct-ca":
+            from .ca_direct import load_direct
+
+            self.model = load_direct(self.device, CHECKPOINTS[preset])
+            self.tile, self.batch = 512, 1
+            return
         path = (
             Path(__file__).with_name("fast.safetensors")
             if fast
@@ -178,11 +198,6 @@ class Engine:
                 adaptive_preview=fast,
                 mixed_output=fast and self.fused,
             )
-        self.label = (
-            "TensorRT"
-            if self.trt
-            else ("ROCm" if torch.version.hip and device == "cuda" else device)
-        )
         if (
             device == "cpu"
             and not cpu_only
@@ -202,12 +217,19 @@ class Engine:
                 self.model.pretrained_rgb.measurement_adapter = None
 
     @torch.inference_mode()
-    def restore(self, raw, colors, wb, matrix, iso, progress=None):
+    def restore(self, raw, colors, wb, matrix, iso, progress=None, *, ca_field=None):
         device, tile = self.device, self.tile
         fast = self.preset == "fast"
-        # The upstream nominal ISO prior uses shot 2e-5 and read variance 1.6e-9 at ISO 100.
-        shot = 2e-7 * iso
-        read = (4e-7 * iso) ** 2
+        shot, read = iso_noise(iso)
+        if self.preset == "direct-ca":
+            from .ca_direct import restore_direct
+            from .ca_field import fit_field
+
+            if ca_field is None:
+                ca_field = fit_field(raw, colors, None, shot, read)
+            return restore_direct(
+                self.model, raw, colors, wb, shot, read, ca_field, tile, progress
+            )
         vst = GeneralizedAnscombe(shot, read)
         if device.type in {"mps", "xpu"}:
             vst.float()  # Metal and some integrated Intel GPUs lack FP64

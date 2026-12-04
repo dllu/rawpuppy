@@ -84,13 +84,13 @@ def main(root, local_weights=None, *, cpu_only=False):
     for preset in CHECKPOINTS:
         profiles[preset] = prepare_profile(runtime, preset, cpu_only=cpu_only)
         print(
-            f"{preset.title()} reconstruction ready · {profiles[preset]['backend']}",
+            f"{'Direct CA' if preset == 'direct-ca' else preset.title()} reconstruction ready · {profiles[preset]['backend']}",
             flush=True,
         )
     with tempfile.NamedTemporaryFile(dir=runtime, delete=False) as manifest:
         manifest.write(
             json.dumps(
-                {"presets": profiles, "deferred_input": True, "worker_protocol": 2},
+                {"presets": profiles, "deferred_input": True, "worker_protocol": 3},
                 sort_keys=True,
             ).encode()
         )
@@ -101,7 +101,8 @@ def validated_engine(runtime, preset, cpu_only):
     if cpu_only:
         return probe_engine(runtime, preset=preset, cpu_only=True)
     if (
-        torch.cuda.is_available()
+        preset != "direct-ca"
+        and torch.cuda.is_available()
         and torch.version.cuda
         and importlib.util.find_spec("tensorrt")
     ):
@@ -145,7 +146,6 @@ def prepare_profile(runtime, preset, *, cpu_only=False):
         "implementation": implementation.hexdigest(),
         "checkpoint": CHECKPOINTS[preset],
         "batch": engine.batch,
-        "backbone": engine.model.config.dino_revision,
         "runtime": version("rawpuppy-corpus"),
         "system": platform.system(),
         "architecture": platform.machine(),
@@ -153,6 +153,8 @@ def prepare_profile(runtime, preset, *, cpu_only=False):
         "backend": engine.label,
         "tile": engine.tile,
     }
+    if preset != "direct-ca":
+        profile["backbone"] = engine.model.config.dino_revision
     if engine.device.type == "cuda":
         profile["device"] = torch.cuda.get_device_name()
         profile["driver_abi"] = torch.version.cuda or torch.version.hip

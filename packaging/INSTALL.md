@@ -21,8 +21,9 @@ Windows
 Opening a photo
   Drop your photo onto the editor. Your first Bayer RAW starts a one-time
   download of Python and the compute libraries for your hardware. Allow several
-  minutes, an internet connection and several GB of disk space. Fast, Quality
-  and their shared DINOv3 weights are already in the download. You can also
+  minutes, an internet connection and several GB of disk space. The download
+  includes Fast, Quality, Direct CA and the DINOv3 weights used by Fast and
+  Quality. You can also
   prepare the runtime ahead of time from a terminal.
 
     Linux      ./rawpuppy setup-reconstruction

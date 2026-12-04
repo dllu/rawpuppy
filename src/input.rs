@@ -54,6 +54,8 @@ pub struct SensorImage {
     pub raw_integer: bool,
     /// Packed original clipping flags appended after a learned RGB allocation.
     pub(crate) clipping_offset: Option<usize>,
+    /// Prepared Bayer RGB whose channels the reconstruction already aligned to green.
+    pub(crate) joint_ca: bool,
     /// Optional plane of classical minus AI scene-linear luminance after the RGB and clip bits.
     pub(crate) luma_offset: Option<usize>,
 }
@@ -514,6 +516,7 @@ impl SensorImage {
             raw_integer: matches!(&raw.data, RawImageData::Integer(_)),
             clipping_offset: None,
             luma_offset: None,
+            joint_ca: false,
         })
     }
 
@@ -594,6 +597,7 @@ impl SensorImage {
             raw_integer: false,
             clipping_offset: None,
             luma_offset: None,
+            joint_ca: false,
         })
     }
 
@@ -782,6 +786,7 @@ impl SensorImage {
             raw_integer: false,
             clipping_offset: None,
             luma_offset: None,
+            joint_ca: false,
         })
     }
 

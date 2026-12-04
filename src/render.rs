@@ -30,6 +30,7 @@ struct PreparedSource {
     hot: bool,
     iso: u32,
     preset: ReconstructionPreset,
+    ca_seed: Option<crate::lens::CaSeed>,
     pixels: Arc<SensorImage>,
 }
 
@@ -103,22 +104,40 @@ impl Renderer {
         let iso = edits.raw.denoise_iso.or(image.metadata.iso).unwrap_or(100);
         let hot = edits.raw.hot_pixels;
         let preset = edits.raw.reconstruction_preset;
+        let ca_seed = if preset == ReconstructionPreset::DirectCa {
+            image
+                .metadata
+                .lens_profile
+                .as_ref()
+                .unwrap_or(&Default::default())
+                .ca_seed(&edits.lens)?
+        } else {
+            None
+        };
         let source = Arc::downgrade(&image);
         let cached = self.reconstructed.as_ref().is_some_and(|prepared| {
             prepared.original.ptr_eq(&source)
                 && prepared.hot == hot
                 && prepared.iso == iso
                 && prepared.preset == preset
+                && prepared.ca_seed == ca_seed
         });
         if !cached {
             self.reconstructed = None;
-            let pixels =
-                crate::corpus::reconstruct_with_progress(&image, hot, iso, preset, progress)?;
+            let pixels = crate::corpus::reconstruct_with_progress(
+                &image,
+                hot,
+                iso,
+                preset,
+                ca_seed.as_ref(),
+                progress,
+            )?;
             self.reconstructed = Some(PreparedSource {
                 original: source,
                 hot,
                 iso,
                 preset,
+                ca_seed,
                 pixels: Arc::new(pixels),
             });
         }

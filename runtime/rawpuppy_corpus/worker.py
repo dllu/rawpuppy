@@ -69,8 +69,20 @@ def develop(engine, directory, spec, progress):
         .ravel()
         .tolist()
     )
+    field = None
+    if spec.get("preset") == "direct-ca":
+        from .ca_field import fit_field, rectified_flags
+        from .engine import iso_noise
+
+        field = fit_field(active, colors, spec.get("ca_seed"), *iso_noise(spec["iso"]))
     result = engine.restore(
-        active, colors, spec["wb"], spec["matrix"], spec["iso"], progress
+        active,
+        colors,
+        spec["wb"],
+        spec["matrix"],
+        spec["iso"],
+        progress,
+        ca_field=field,
     )
     with (directory / "rgb").open("wb") as output:
         xs = left + reflect(np.arange(w) - left, width)
@@ -118,7 +130,12 @@ def develop(engine, directory, spec, progress):
                     )
             for first in range(0, h, 128):
                 yy = top + reflect(np.arange(first, min(h, first + 128)) - top, height)
-                flags = cells[yy[:, None] // 2, xs[None, :] // 2].ravel()
+                if field is not None:
+                    flags = rectified_flags(
+                        cells, xs, yy, (left, top), active.shape, field
+                    ).ravel()
+                else:
+                    flags = cells[yy[:, None] // 2, xs[None, :] // 2].ravel()
                 flags = (
                     np.pad(flags, (0, -len(flags) % 4)).reshape(-1, 4).astype(np.uint32)
                 )
@@ -328,8 +345,9 @@ def main():
     profiles = json.loads(profile)
     profiles = profiles.get("presets", {"fast": profiles})
     gb10 = sys.platform == "linux" and all(
-        p.get("backend") == "TensorRT" and p.get("device") == "NVIDIA GB10"
-        for p in profiles.values()
+        profiles.get(preset, {}).get("backend") == "TensorRT"
+        and profiles[preset].get("device") == "NVIDIA GB10"
+        for preset in ("fast", "quality")
     )
     # A fifth process lowered measured throughput on 102 MP GB10 reconstructions.
     limit = 4 if gb10 else 1

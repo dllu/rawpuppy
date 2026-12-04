@@ -86,6 +86,17 @@ impl Geometry {
             meta.width,
             meta.height,
         )?;
+        if geometry.lens.chromatic_aberration
+            && (image.joint_ca
+                || (image.cfa.is_some()
+                    && edits.raw.reconstruction_preset
+                        == crate::edits::ReconstructionPreset::DirectCa))
+        {
+            // Keep the calibrated green map, including the existing gap-free frame.
+            // Direct CA has already sampled red and blue on this grid.
+            geometry.lens.chromatic_aberration = false;
+            geometry.lens.distortion |= geometry.lens.frame_scale != 1.;
+        }
         Ok(geometry)
     }
 

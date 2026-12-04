@@ -133,6 +133,7 @@ impl Default for Framing {
 struct BoundsCache {
     transform: [f32; 11],
     lens: LensEdits,
+    direct_ca: bool,
     bounds: [f32; 4],
 }
 
@@ -164,7 +165,9 @@ impl Framing {
         if previous.geometry.crop_aspect.is_some()
             || edits.geometry.crop_aspect.is_some()
             || edits.geometry.crop != crop
-            || (previous.lens == edits.lens && Self::transform(previous) == Self::transform(edits))
+            || (previous.lens == edits.lens
+                && previous.raw.reconstruction_preset == edits.raw.reconstruction_preset
+                && Self::transform(previous) == Self::transform(edits))
         {
             return;
         }
@@ -179,9 +182,12 @@ impl Framing {
 
     pub(super) fn corrected_bounds(&mut self, image: &SensorImage, edits: &Edits) -> [f32; 4] {
         let transform = Self::transform(edits);
+        let direct_ca =
+            edits.raw.reconstruction_preset == crate::edits::ReconstructionPreset::DirectCa;
         if let Some(cache) = &self.bounds
             && cache.transform == transform
             && cache.lens == edits.lens
+            && cache.direct_ca == direct_ca
         {
             return cache.bounds;
         }
@@ -191,6 +197,7 @@ impl Framing {
         self.bounds = Some(BoundsCache {
             transform,
             lens: edits.lens.clone(),
+            direct_ca,
             bounds,
         });
         bounds
@@ -374,7 +381,14 @@ impl Editor {
                     p.distortion.is_some(),
                 ),
                 (
-                    "Chromatic aberration",
+                    if image.cfa.is_some()
+                        && self.edits.raw.reconstruction_preset
+                            == crate::edits::ReconstructionPreset::DirectCa
+                    {
+                        "CA calibration for Direct CA"
+                    } else {
+                        "Chromatic aberration"
+                    },
                     available.chromatic_aberration,
                     &mut edits.chromatic_aberration,
                     p.tca.is_some(),

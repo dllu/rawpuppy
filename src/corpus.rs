@@ -112,7 +112,7 @@ fn current_profile(profile: &Path) -> Result<Option<Vec<u8>>> {
     let manifest: serde_json::Value = serde_json::from_slice(&bytes)?;
     Ok(manifest["worker_protocol"]
         .as_u64()
-        .filter(|v| *v >= 2)
+        .filter(|v| *v >= 3)
         .map(|_| bytes))
 }
 
@@ -149,7 +149,9 @@ fn installed_profile(root: &Path, progress: &mut impl FnMut(Progress)) -> Result
 }
 
 #[derive(Serialize)]
-struct Parameters {
+struct Parameters<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ca_seed: Option<&'a crate::lens::CaSeed>,
     #[serde(skip_serializing_if = "ReconstructionPreset::is_fast")]
     preset: ReconstructionPreset,
     sensor: [usize; 2],
@@ -268,7 +270,7 @@ fn worker(root: &Path) -> Result<BufReader<TcpStream>> {
 fn infer(
     root: &Path,
     job: &Path,
-    parameters: &Parameters,
+    parameters: &Parameters<'_>,
     bayer: &[f32],
     deferred_input: bool,
     progress: &mut impl FnMut(Progress),
@@ -283,7 +285,7 @@ fn infer(
         job: &'a Path,
         deferred_input: bool,
         #[serde(flatten)]
-        params: &'a Parameters,
+        params: &'a Parameters<'a>,
     }
     serde_json::to_writer(
         reader.get_mut(),
@@ -345,7 +347,7 @@ fn infer(
             "Inference service returned the wrong reconstruction preset"
         );
         eprintln!(
-            "AI joint demosaicing and denoising · {:?} · {backend}",
+            "AI joint demosaicing and denoising · {} · {backend}",
             parameters.preset
         );
         let recovered = match (reply["recovered"] == true, backend) {
@@ -478,13 +480,14 @@ fn prune(root: &Path, keep: &Path) -> Result<()> {
 }
 
 pub fn reconstruct(source: &SensorImage, hot: bool, iso: u32) -> Result<SensorImage> {
-    reconstruct_with_progress(source, hot, iso, ReconstructionPreset::Fast, |_| {})
+    reconstruct_with_progress(source, hot, iso, ReconstructionPreset::Fast, None, |_| {})
 }
 pub(crate) fn reconstruct_with_progress(
     source: &SensorImage,
     hot: bool,
     iso: u32,
     preset: ReconstructionPreset,
+    ca_seed: Option<&crate::lens::CaSeed>,
     mut progress: impl FnMut(Progress),
 ) -> Result<SensorImage> {
     let cfa = source.cfa.as_ref().context("Missing Bayer pattern")?;
@@ -512,6 +515,7 @@ pub(crate) fn reconstruct_with_progress(
         "Invalid sensor dimensions or conditioning ISO"
     );
     let params = Parameters {
+        ca_seed,
         preset,
         sensor,
         origin: source.origin,
@@ -614,6 +618,7 @@ pub(crate) fn reconstruct_with_progress(
         raw_integer: source.raw_integer,
         clipping_offset: source.raw_integer.then_some(rgb),
         luma_offset: None,
+        joint_ca: preset == ReconstructionPreset::DirectCa,
     })
 }
 
@@ -679,7 +684,9 @@ mod tests {
         let path = root.path().join("profile.json");
         fs::write(&path, br#"{"presets":{},"deferred_input":true}"#).unwrap();
         assert!(current_profile(&path).unwrap().is_none());
-        let modern = br#"{"presets":{},"worker_protocol":2}"#;
+        fs::write(&path, br#"{"presets":{},"worker_protocol":2}"#).unwrap();
+        assert!(current_profile(&path).unwrap().is_none());
+        let modern = br#"{"presets":{},"worker_protocol":3}"#;
         fs::write(&path, modern).unwrap();
         assert_eq!(
             current_profile(&path).unwrap().as_deref(),

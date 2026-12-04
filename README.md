@@ -33,7 +33,7 @@ and estimation from the whole image or a drawn neutral box.
 
 Download a native Linux or Windows package for x86_64 or arm64, or the Apple
 Silicon Mac disk image. Extract the archive or drag the Mac app into Applications.
-Open a Bayer RAW to start editing. The package includes the model weights. First use downloads the accelerator runtime and prepares both presets.
+Open a Bayer RAW to start editing. The package includes the model weights. First use downloads the accelerator runtime and prepares the reconstruction models.
 [Download Rawpuppy 0.1.4](https://github.com/dllu/rawpuppy/releases/tag/v0.1.4) · [Package instructions](docs/distribution.md)
 
 Building from source requires a recent stable Rust toolchain and Little CMS 2 development libraries
@@ -41,7 +41,7 @@ Building from source requires a recent stable Rust toolchain and Little CMS 2 de
 Linux X11 windows also require `libxkbcommon-x11-0` at runtime.
 
 Bayer RAW editing uses AI joint demosaicing and denoising. **Fast** is the default.
-Choose **Quality** under **Sensor** for fine detail or a large print.
+Choose **Quality** under **Sensor** for fine texture at high ISO. Source builds also offer **Direct CA** for sharper edges with lateral color fringing. [Native crop comparison](docs/2026-12-03-direct-ca.md)
 On a GB10, open each photo in its own editor window or launch multiple exports.
 They share a memory-aware queue for up to four parallel reconstructions.
 For a source build, install uv. Opening a Bayer RAW runs setup when the reconstruction runtime is missing or needs an upgrade. To prepare it ahead of time, run `cargo run --release -- setup-reconstruction`.
@@ -54,6 +54,7 @@ cargo run --release -- edit photo.raf
 cargo run --release -- inspect photo.raf
 cargo run --release -- perspective photo.raf --output corrected.png
 cargo run --release -- export photo.raf print.tif --reconstruction quality
+cargo run --release -- export photo.raf detail.tif --reconstruction direct-ca
 cargo run --release -- export photo.raf preview.jpg --max-edge 1800 --exposure 1
 cargo run --release -- recipe > edits.json
 cargo run --release -- save edits.json photo.raf.rawpuppy.xmp

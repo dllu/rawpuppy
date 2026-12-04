@@ -55,7 +55,7 @@ fn legacy_raw_settings_use_camera_iso_and_overrides_roundtrip() {
 }
 
 #[test]
-fn reconstruction_preset_roundtrips_and_only_quality_changes_the_recipe() {
+fn reconstruction_presets_roundtrip_with_distinct_recipe_hashes() {
     let mut edits = Edits::default();
     assert!(
         serde_json::to_value(&edits.raw)
@@ -63,22 +63,20 @@ fn reconstruction_preset_roundtrips_and_only_quality_changes_the_recipe() {
             .get("reconstruction_preset")
             .is_none()
     );
-    let fast_hash = rawpuppy::synthesis::recipe_hash(&edits).unwrap();
-    edits.raw.reconstruction_preset = ReconstructionPreset::Quality;
+    let mut hashes = std::collections::HashSet::new();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("photo.raf.rawpuppy.xmp");
-    sidecar::save(&path, &edits).unwrap();
-    let mut loaded = sidecar::load(&path).unwrap();
-    assert_eq!(loaded, edits);
-    assert_ne!(
-        rawpuppy::synthesis::recipe_hash(&loaded).unwrap(),
-        fast_hash
-    );
-    loaded.raw.reconstruction_preset = ReconstructionPreset::Fast;
-    assert_eq!(
-        rawpuppy::synthesis::recipe_hash(&loaded).unwrap(),
-        fast_hash
-    );
+    for preset in [
+        ReconstructionPreset::Fast,
+        ReconstructionPreset::Quality,
+        ReconstructionPreset::DirectCa,
+    ] {
+        edits.raw.reconstruction_preset = preset;
+        sidecar::save(&path, &edits).unwrap();
+        let loaded = sidecar::load(&path).unwrap();
+        assert_eq!(loaded, edits);
+        assert!(hashes.insert(rawpuppy::synthesis::recipe_hash(&loaded).unwrap()));
+    }
 }
 
 #[test]

@@ -101,6 +101,50 @@ fn switching_presets_reconstructs_the_same_source_with_the_selected_weights() {
 }
 
 #[test]
+#[ignore = "requires the installed Direct CA reconstruction model"]
+fn direct_ca_consumes_only_the_selected_lens_calibration_once() {
+    use rawpuppy::{edits::LensMode, pipeline::Pipeline};
+    let (w, h) = (89, 69);
+    let mut source = sensor("GRBG", w, h, [0.; 3]);
+    source.origin = [3, 1];
+    source.active = [83, 65];
+    source.metadata.width = 83;
+    source.metadata.height = 65;
+    source.data = (0..w * h).map(|i| ((i * 37) % 229) as f32 / 350.).collect();
+    let source = Arc::new(source);
+    let mut renderer = Renderer::new(Backend::Cpu);
+    let mut edits = Edits::default();
+    edits.raw.reconstruction_preset = ReconstructionPreset::DirectCa;
+    edits.lens.mode = LensMode::Manual;
+    edits.lens.chromatic_aberration = true;
+    edits.lens.overrides.tca = Some([[1.012, 0., 0.], [0.994, 0., 0.]]);
+    let rectified = renderer.prepare_source(source.clone(), &edits).unwrap();
+    let pipeline = Pipeline::compile(&rectified, &edits).unwrap();
+    let pt = [0.87, 0.21];
+    assert_eq!(pipeline.geometry.map(pt, 0), pipeline.geometry.map(pt, 1));
+    assert_eq!(pipeline.geometry.map(pt, 1), pipeline.geometry.map(pt, 2));
+    // Automatic framing still uses the calibrated field of view.
+    assert!(pipeline.geometry.lens.frame_scale < 1.);
+    edits.lens.auto_frame = false;
+    edits.lens.vignette = false;
+    edits.geometry.chromatic_aberration[0] = 0.0002;
+    assert!(Arc::ptr_eq(
+        &rectified,
+        &renderer.prepare_source(source.clone(), &edits).unwrap()
+    ));
+    let geometry = Pipeline::compile(&rectified, &edits).unwrap().geometry;
+    assert_ne!(geometry.map(pt, 0), geometry.map(pt, 1));
+    edits.lens.chromatic_aberration = false;
+    let unseeded = renderer.prepare_source(source.clone(), &edits).unwrap();
+    assert_ne!(unseeded.data, rectified.data);
+    edits.lens.chromatic_aberration = true;
+    assert_eq!(
+        renderer.prepare_source(source, &edits).unwrap().data,
+        rectified.data
+    );
+}
+
+#[test]
 #[ignore = "requires the installed AI reconstruction runtime and DINO backbone"]
 fn joint_model_tracks_phase_clipping_hot_pixels_and_iso() {
     for pattern in ["RGGB", "BGGR", "GRBG", "GBRG"] {

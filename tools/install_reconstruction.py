@@ -16,7 +16,7 @@ def install():
     parser.add_argument(
         "--cpu-only",
         action="store_true",
-        help="Run both AI presets on the CPU, including on machines with a GPU",
+        help="Run all AI presets on the CPU, including on machines with a GPU",
     )
     parser.add_argument(
         "--torch-backend",

@@ -126,13 +126,21 @@ def smoke(archive, backend, photo, first_run=False):
             json.loads(call("recipe"))
             assert "LensFun" in call("lensfun-licenses")
             (wheel,) = resources.glob("rawpuppy_corpus-*.whl")
-            with (
-                zipfile.ZipFile(wheel) as whl,
-                whl.open("rawpuppy_corpus/fast.safetensors") as weights,
-            ):
-                assert hashlib.file_digest(weights, "sha256").hexdigest() == (
-                    "8bc0a42fb0a27f6d7c629ab1d420404ac0ce41721a24418c80828c0c72507e8d"
-                )
+            with zipfile.ZipFile(wheel) as whl:
+                for model, digest in (
+                    (
+                        "fast",
+                        "8bc0a42fb0a27f6d7c629ab1d420404ac0ce41721a24418c80828c0c72507e8d",
+                    ),
+                    (
+                        "ca-direct-v1",
+                        "288d93c4792f3050c33792cde8278afae80e9efe2335e20fd1a33c17e2ab71f7",
+                    ),
+                ):
+                    with whl.open(f"rawpuppy_corpus/{model}.safetensors") as weights:
+                        assert (
+                            hashlib.file_digest(weights, "sha256").hexdigest() == digest
+                        )
             archive_path = resources / "dinov3-convnext-small.zip"
             with archive_path.open("rb") as f:
                 assert (
@@ -160,18 +168,20 @@ def smoke(archive, backend, photo, first_run=False):
                 orphan = runtime / "job-interrupted"
                 orphan.mkdir()
                 (orphan / "bayer").write_bytes(b"stale data")
-                call(
-                    "--backend",
-                    backend,
-                    "export",
-                    photo,
-                    temp / "quality.png",
-                    "--reconstruction",
-                    "quality",
-                )
-                assert not list(runtime.glob("job-*"))
-                with Image.open(temp / "quality.png") as quality:
-                    assert quality.convert("RGB").getextrema()[0][1] > 0
+                for preset in ("quality", "direct-ca"):
+                    restored = temp / f"{preset}.png"
+                    call(
+                        "--backend",
+                        backend,
+                        "export",
+                        photo,
+                        restored,
+                        "--reconstruction",
+                        preset,
+                    )
+                    assert not list(runtime.glob("job-*"))
+                    with Image.open(restored) as preview:
+                        assert preview.convert("RGB").getextrema()[0][1] > 0
                 if os.name == "nt":
                     python = corpus / "venv/Scripts/python.exe"
                     tests = Path(__file__).resolve().parents[1] / "runtime/tests"

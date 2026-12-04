@@ -172,6 +172,18 @@ pub enum ReconstructionPreset {
     #[default]
     Fast,
     Quality,
+    #[serde(rename = "direct-ca")]
+    DirectCa,
+}
+
+impl std::fmt::Display for ReconstructionPreset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Fast => "Fast",
+            Self::Quality => "Quality",
+            Self::DirectCa => "Direct CA",
+        })
+    }
 }
 
 impl ReconstructionPreset {
@@ -183,6 +195,7 @@ impl ReconstructionPreset {
         match self {
             Self::Fast => "fast",
             Self::Quality => "quality",
+            Self::DirectCa => "direct-ca",
         }
     }
 }

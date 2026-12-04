@@ -239,6 +239,8 @@ impl Editor {
                                             ui.selectable_value(preset, ReconstructionPreset::Fast, "Fast");
                                             ui.selectable_value(preset, ReconstructionPreset::Quality, "Quality")
                                                 .on_hover_text("Slower reconstruction for fine detail and large prints.");
+                                            ui.selectable_value(preset, ReconstructionPreset::DirectCa, "Direct CA")
+                                                .on_hover_text("Estimate red and blue shifts from the Bayer samples for sharper color edges. Quality retains more texture at high ISO.");
                                         });
                                         slider(ui, &mut self.edits.raw.original_luma_percent, 0. ..=100., "Original luma", "%")
                                             .on_hover_text("Blend in fine detail and grain from the original sensor luminance. AI reconstruction supplies the color.");

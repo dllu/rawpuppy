@@ -392,7 +392,7 @@ impl Editor {
                                             "Preparing AI reconstruction…".into()
                                         }
                                         crate::corpus::Progress::Tiles([done, total]) => format!(
-                                            "{:?} reconstruction · {done}/{total}",
+                                            "{} reconstruction · {done}/{total}",
                                             self.edits.raw.reconstruction_preset
                                         ),
                                     };
