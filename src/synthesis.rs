@@ -241,7 +241,7 @@ impl LayerCoverage<'_> {
                 let weight = target_weight(fill, uv, self.aspect, alpha);
                 if weight > 0. {
                     alpha += weight
-                        * sample_layer(image, local[0], local[1])[3].clamp(0., 1.)
+                        * image.sample_bilinear(local[0], local[1])[3].clamp(0., 1.)
                         * (1. - alpha);
                 }
             }
@@ -506,7 +506,7 @@ impl Layers {
                         if weight == 0. {
                             continue;
                         }
-                        let sample = sample_layer(&layer, u, v);
+                        let sample = layer.sample_bilinear(u, v);
                         let alpha = sample[3].clamp(0., 1.);
                         if alpha == 0. {
                             continue;
@@ -521,46 +521,6 @@ impl Layers {
         }
         Ok(())
     }
-}
-
-fn sample_layer(image: &Rendered, u: f32, v: f32) -> [f32; 4] {
-    let x = (u * image.width as f32 - 0.5).clamp(0., (image.width - 1) as f32);
-    let y = (v * image.height as f32 - 0.5).clamp(0., (image.height - 1) as f32);
-    let ix = x.floor() as usize;
-    let iy = y.floor() as usize;
-    let tx = x - ix as f32;
-    let ty = y - iy as f32;
-    let a = image.pixels[iy * image.width + ix];
-    let b = image.pixels[iy * image.width + (ix + 1).min(image.width - 1)];
-    let c = image.pixels[(iy + 1).min(image.height - 1) * image.width + ix];
-    let d =
-        image.pixels[(iy + 1).min(image.height - 1) * image.width + (ix + 1).min(image.width - 1)];
-    // Premultiply while filtering so transparent context cannot create dark/color fringes.
-    let weights = [
-        (1. - tx) * (1. - ty),
-        tx * (1. - ty),
-        (1. - tx) * ty,
-        tx * ty,
-    ];
-    let mut out = [0.; 4];
-    let mut weight_sum = 0.;
-    for (p, w) in [a, b, c, d].into_iter().zip(weights) {
-        weight_sum += w;
-        for i in 0..3 {
-            out[i] += p[i] * p[3] * w;
-        }
-        out[3] += p[3] * w;
-    }
-    if out[3] > 0. {
-        let alpha = out[3];
-        for v in &mut out[..3] {
-            *v /= alpha;
-        }
-    }
-    // Floating-point bilinear weights can sum just below one. Normalize alpha
-    // as well as premultiplied RGB so an opaque layer cannot leave false gaps.
-    out[3] /= weight_sum;
-    out
 }
 
 /// Square in image pixels, with context around the brush bounds and no aspect stretching.

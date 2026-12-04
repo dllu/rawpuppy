@@ -1,19 +1,27 @@
-//! Bounded final-output detail, after saved fills and before output colour.
-//! Spatial filters need neighbours; the composed RAW pipeline still runs once
-//! per requested sample. Tile aprons cover the entire filter dependency radius.
-use crate::{color, edits::DetailEdits, input::pixel_count, pipeline::Rendered};
+//! Final-output lightness filters. The tile border includes the support of both
+//! stages, and the multiresolution grids are registered to the output image.
+mod bilateral;
+mod laplacian;
+mod legacy;
+
+use crate::{
+    color,
+    edits::{DetailEdits, LocalContrastMode},
+    input::pixel_count,
+    pipeline::Rendered,
+};
 use anyhow::{Result, ensure};
 use rayon::prelude::*;
 
 pub(crate) struct Plan {
-    steps: Vec<usize>,
-    // Older sidecars have the fixed-radius response. An empty Gaussian skips sharpening.
-    gaussian: Option<Vec<f32>>,
-    sharp_step: usize,
-    sharp: f32,
-    contrast: f32,
-    pub apron: usize,
+    edits: DetailEdits,
+    kernel: Vec<f64>,
+    alignment: usize,
+    apron: usize,
+    native: Option<[usize; 2]>,
+    legacy_steps: Option<Vec<usize>>,
 }
+
 impl Plan {
     pub fn new(
         edits: &DetailEdits,
@@ -22,286 +30,244 @@ impl Plan {
         source: [usize; 2],
     ) -> Result<Self> {
         ensure!(
-            size.iter().all(|v| *v > 0)
-                && source.iter().all(|v| *v > 0)
+            size.iter().chain(&source).all(|v| *v > 0)
                 && region.iter().all(|v| v.is_finite())
                 && region[2] > 0.
                 && region[3] > 0.,
             "Invalid detail viewport"
         );
         let whole = [size[0] as f32 / region[2], size[1] as f32 / region[3]];
-        ensure!(
-            whole.iter().all(|v| v.is_finite()),
-            "Detail viewport is too small"
-        );
         let density = (whole[0] / source[0] as f32).min(whole[1] / source[1] as f32);
-        ensure!(density < isize::MAX as f32, "Detail apron overflow");
-        let sharp_step = density.round().max(1.) as usize;
-        let radius = (whole[0].min(whole[1]) * 0.002).max(1.);
-        let gaussian = edits.filter_radius().map(|sigma| {
-            if edits.sharpen == 0. {
-                return Vec::new();
-            }
-            let sigma = (sigma * (density / sharp_step as f32)).max(0.2);
-            let extent = (3. * sigma).ceil() as i32;
-            (-extent..=extent)
-                .map(|x| (-0.5 * (x as f32 / sigma).powi(2)).exp())
-                .collect()
-        });
-        let mut steps = vec![];
-        if edits.local_contrast > 0. {
-            if gaussian.is_some() {
-                // Begin at one pixel so large strides integrate contiguous
-                // structure instead of comparing isolated texture samples.
-                let largest = (radius * 4.).round() as usize;
-                steps.extend(std::iter::successors(Some(largest), |s| {
-                    (*s > 1).then_some(s / 2)
-                }));
-                steps.reverse();
-            } else {
+        ensure!(
+            whole.iter().all(|v| v.is_finite()) && density < isize::MAX as f32,
+            "Detail viewport overflow"
+        );
+        let mut plan = Self {
+            edits: edits.clone(),
+            kernel: vec![],
+            alignment: 1,
+            apron: 0,
+            native: None,
+            legacy_steps: None,
+        };
+        let Some(radius) = edits.filter_radius() else {
+            let mut steps = Vec::new();
+            if edits.local_contrast > 0. {
+                let radius = (whole[0].min(whole[1]) * 0.002).max(1.);
                 steps.extend([1., 2., 4.].map(|s| (radius * s).round() as usize));
             }
-        }
-        let local_apron = steps
-            .iter()
-            .try_fold(0usize, |sum, step| sum.checked_add(*step))
-            .ok_or_else(|| anyhow::anyhow!("Detail apron overflow"))?;
-        let apron = match &gaussian {
-            Some(kernel) => local_apron
-                .max(
-                    (kernel.len() / 2)
-                        .checked_mul(sharp_step)
-                        .ok_or_else(|| anyhow::anyhow!("Detail apron overflow"))?,
-                )
-                .max(1),
-            None => local_apron
-                .checked_add(1)
-                .ok_or_else(|| anyhow::anyhow!("Detail apron overflow"))?,
+            plan.apron = steps
+                .iter()
+                .try_fold(1usize, |sum, step| sum.checked_add(*step))
+                .ok_or_else(|| anyhow::anyhow!("Detail apron overflow"))?;
+            ensure!(plan.apron < isize::MAX as usize, "Detail apron overflow");
+            plan.legacy_steps = Some(steps);
+            plan.edits.sharpen *= density.min(1.).powi(2);
+            return Ok(plan);
         };
-        ensure!(apron < isize::MAX as usize, "Detail apron overflow");
-        Ok(Self {
-            apron,
-            steps,
-            gaussian,
-            sharp_step,
-            sharp: edits.sharpen * density.min(1.) * density.min(1.),
-            contrast: edits.local_contrast,
-        })
-    }
-
-    pub fn apply(&self, image: &mut Rendered) -> Result<()> {
-        let w = image.width;
-        let count = pixel_count(w, image.height, 1)?;
-        let mut original = Vec::new();
-        original.try_reserve_exact(count)?;
-        original.extend(image.pixels.iter().map(|p| {
-            let y = color::luminance([p[0], p[1], p[2]]);
-            if p[3] < 0.999 || y <= 1e-6 {
-                f32::NAN
-            } else {
-                y.log2()
-            }
-        }));
-        let mut work = Vec::new();
-        work.try_reserve_exact(count)?;
-        work.resize(count, 0.);
-        if let Some(kernel) = &self.gaussian {
-            self.apply_adjustable(image, &original, &mut work, kernel);
-        } else {
-            let mut blur = original.clone();
-            for &step in &self.steps {
-                guided_blur(&original, &mut blur, &mut work, w, step, &[1., 2., 1.], 0.5);
-            }
-            self.apply_fixed(image, &original, &blur);
+        // At magnifications above 1:1, interpolate the filtered photographic pixels.
+        // Filtering a magnified preview would sharpen the interpolation itself.
+        plan.native = (density > 1.001).then_some(source);
+        let density = density.min(1.);
+        let sigma = radius * density;
+        if edits.sharpen > 0. && sigma > 0. {
+            let extent = (2.5 * sigma).ceil() as i32;
+            plan.kernel = (-extent..=extent)
+                .map(|x| (-0.5 * (f64::from(x) / f64::from(sigma)).powi(2)).exp())
+                .collect();
+            plan.apron = extent as usize;
         }
-        Ok(())
+        if edits.local_enabled() {
+            match edits.local.mode {
+                LocalContrastMode::LocalLaplacian => {
+                    let scale = (source[0].min(source[1]) as f32 / 8.).clamp(4., 128.) * density;
+                    plan.alignment = 1 << (scale.max(1.).log2().round() as u32);
+                    // Reduction and expansion each reach one grid step per level.
+                    plan.apron += 2 * (plan.alignment - 1);
+                }
+                LocalContrastMode::BilateralGrid => {
+                    plan.alignment = (edits.local.coarseness * density).round().max(1.) as usize;
+                    // Splat and slice each touch two cells, with a two-cell blur between.
+                    plan.apron += 4 * plan.alignment;
+                }
+            }
+        }
+        Ok(plan)
     }
 
-    fn apply_adjustable(
-        &self,
-        image: &mut Rendered,
-        original: &[f32],
-        work: &mut [f32],
-        kernel: &[f32],
-    ) {
-        let w = image.width;
-        let sharp_base = (!kernel.is_empty()).then(|| {
-            let mut blur = original.to_vec();
-            guided_blur(original, &mut blur, work, w, self.sharp_step, kernel, 1.5);
-            blur
-        });
-        let local_bases = self.steps.split_first().map(|(&first, rest)| {
-            let mut fine = original.to_vec();
-            guided_blur(original, &mut fine, work, w, first, &[1., 2., 1.], 1.0);
-            let mut broad = fine.clone();
-            for &step in rest {
-                guided_blur(original, &mut broad, work, w, step, &[1., 2., 1.], 1.0);
+    fn apply(&self, image: &mut Rendered) -> Result<()> {
+        if let Some(steps) = &self.legacy_steps {
+            return legacy::apply(image, steps, self.edits.sharpen, self.edits.local_contrast);
+        }
+        let original: Vec<_> = image
+            .pixels
+            .par_iter()
+            .map(|p| {
+                if p[3] < 0.999 {
+                    f32::NAN
+                } else {
+                    lightness(color::luminance([p[0], p[1], p[2]]))
+                }
+            })
+            .collect();
+        let mut adjusted = original.clone();
+        if self.edits.local_enabled() {
+            match self.edits.local.mode {
+                LocalContrastMode::LocalLaplacian => {
+                    laplacian::apply(&mut adjusted, image.width, self.alignment, &self.edits)
+                }
+                LocalContrastMode::BilateralGrid => {
+                    bilateral::apply(&mut adjusted, image.width, self.alignment, &self.edits)
+                }
             }
-            (fine, broad)
-        });
+        }
+        if !self.kernel.is_empty() {
+            unsharp(
+                &mut adjusted,
+                image.width,
+                &self.kernel,
+                self.edits.sharpen,
+                self.edits.sharpen_threshold,
+            );
+        }
         image
             .pixels
             .par_iter_mut()
-            .enumerate()
-            .for_each(|(i, pixel)| {
-                let center = original[i];
-                if !center.is_finite() {
+            .zip(original)
+            .zip(adjusted)
+            .for_each(|((pixel, old), new)| {
+                if !old.is_finite() || old == new {
                     return;
                 }
-                let mut change = sharp_base.as_ref().map_or(0., |blur| {
-                    let delta = self.sharp * soft_threshold(center - blur[i], 0.015);
-                    limit_overshoot(original, w, i, self.sharp_step, delta)
-                });
-                if let Some((fine, broad)) = &local_bases {
-                    // Exclude the finest band and gate small residuals in skies.
-                    // Use a soft shoulder for large changes in log luminance.
-                    let band = soft_threshold(fine[i] - broad[i], 0.035);
-                    change += self.contrast * band / (1. + band.abs() / 0.65);
-                }
-                let gain = change.exp2();
-                for value in &mut pixel[..3] {
-                    *value *= gain;
+                let y = color::luminance([pixel[0], pixel[1], pixel[2]]);
+                let target = luminance_from_lightness(new);
+                if y > 1e-10 {
+                    let gain = target / y;
+                    for c in &mut pixel[..3] {
+                        *c *= gain;
+                    }
+                } else {
+                    for c in &mut pixel[..3] {
+                        *c += target - y;
+                    }
                 }
             });
-    }
-
-    // Fixed-radius recipes use the original spatial response.
-    fn apply_fixed(&self, image: &mut Rendered, original: &[f32], blur: &[f32]) {
-        let (w, h) = (image.width, image.height);
-        image.pixels.par_iter_mut().enumerate().for_each(|(i, p)| {
-            let center = original[i];
-            if !center.is_finite() {
-                return;
-            }
-            let x = i % w;
-            let y = i / w;
-            let mut sum = 0.;
-            let mut weights = 0.;
-            let mut low = center;
-            let mut high = center;
-            for dy in -1isize..=1 {
-                for dx in -1isize..=1 {
-                    let v = original[y.saturating_add_signed(dy).min(h - 1) * w
-                        + x.saturating_add_signed(dx).min(w - 1)];
-                    if !v.is_finite() {
-                        continue;
-                    }
-                    let weight = (if dx == 0 { 2. } else { 1. }) * (if dy == 0 { 2. } else { 1. });
-                    sum += v * weight;
-                    weights += weight;
-                    low = low.min(v);
-                    high = high.max(v);
-                }
-            }
-            let difference = center - sum / weights;
-            // Suppress tiny differences and high-contrast discontinuities. Clamp
-            // to observed extrema to prevent bright/dark overshoot halos.
-            let fine = soft_threshold(difference, 0.015);
-            let edge = (1. - (high - low) / 2.).clamp(0., 1.);
-            let sharpened = (center + self.sharp * edge * fine).clamp(low, high);
-            let local = if self.steps.is_empty() {
-                0.
-            } else {
-                (center - blur[i]).clamp(-0.25, 0.25) * self.contrast
-            };
-            let target = (sharpened + local).clamp(low, high);
-            let gain = (target - center).exp2();
-            for value in &mut p[..3] {
-                *value *= gain;
-            }
-        });
+        Ok(())
     }
 }
 
-// Permit low-contrast texture peaks to grow. At pronounced edges and on flat
-// plateaus constrain overshoot to the immediate neighborhood.
-fn limit_overshoot(guide: &[f32], width: usize, i: usize, step: usize, delta: f32) -> f32 {
-    if delta == 0. {
-        return 0.;
+fn lightness(y: f32) -> f32 {
+    if y > 216. / 24389. {
+        116. * y.cbrt() - 16.
+    } else {
+        (24389. / 27.) * y
     }
-    let height = guide.len() / width;
-    let x = i % width;
-    let y = i / width;
-    let center = guide[i];
-    let (mut low, mut high) = (center, center);
-    for yy in [
-        y.saturating_sub(step),
-        y,
-        y.saturating_add(step).min(height - 1),
-    ] {
-        for xx in [
-            x.saturating_sub(step),
-            x,
-            x.saturating_add(step).min(width - 1),
-        ] {
-            let v = guide[yy * width + xx];
-            low = low.min(v);
-            high = high.max(v);
-        }
+}
+
+fn luminance_from_lightness(l: f32) -> f32 {
+    if l > 8. {
+        ((l + 16.) / 116.).powi(3)
+    } else {
+        l * (27. / 24389.)
     }
-    let range = high - low;
-    let slack = 0.4 * range * (1. - range / 0.65).max(0.);
-    let edge = (2. - range).clamp(0., 1.);
-    (delta * edge).clamp(low - center - slack, high - center + slack)
 }
 
 fn soft_threshold(value: f32, threshold: f32) -> f32 {
     value.signum() * (value.abs() - threshold).max(0.)
 }
 
-// Separable, range-weighted diffusion guided by the original log luminance.
-// Each axis reads only the previous pass. A finite center always contributes.
-fn guided_blur(
-    guide: &[f32],
-    values: &mut [f32],
-    work: &mut [f32],
-    width: usize,
-    step: usize,
-    spatial: &[f32],
-    range_ev: f32,
-) {
-    let height = guide.len() / width;
-    let extent = spatial.len() as isize / 2;
-    let pass = |input: &[f32], output: &mut [f32], vertical: bool| {
-        output
-            .par_chunks_mut(width)
-            .enumerate()
-            .for_each(|(y, row)| {
-                for (x, out) in row.iter_mut().enumerate() {
-                    let i = y * width + x;
-                    let center = guide[i];
-                    if !center.is_finite() {
-                        *out = center;
-                        continue;
-                    }
-                    let mut sum = 0.;
-                    let mut weights = 0.;
-                    for (k, space) in spatial.iter().enumerate() {
-                        let offset = (k as isize - extent) * step as isize;
-                        let j = if vertical {
-                            y.saturating_add_signed(offset).min(height - 1) * width + x
-                        } else {
-                            y * width + x.saturating_add_signed(offset).min(width - 1)
-                        };
-                        if guide[j].is_finite() {
-                            let delta = (guide[j] - center) / range_ev;
-                            let range = (1. - delta * delta).max(0.);
-                            let weight = range * range * space;
-                            sum += input[j] * weight;
-                            weights += weight;
-                        }
-                    }
-                    *out = sum / weights;
+fn unsharp(values: &mut [f32], width: usize, kernel: &[f64], amount: f32, threshold: f32) {
+    let height = values.len() / width;
+    let radius = kernel.len() / 2;
+    // Carry both the numerator and the valid weight through the Gaussian so
+    // transparent pixels contribute to neither axis. Opaque black is valid.
+    let rows: Vec<[f64; 2]> = (0..values.len())
+        .into_par_iter()
+        .map(|i| {
+            let x = i % width;
+            let row = &values[i - x..i - x + width];
+            let mut sum = [0.; 2];
+            for (k, &weight) in kernel.iter().enumerate() {
+                let l = row[(x + k).saturating_sub(radius).min(width - 1)];
+                if l.is_finite() {
+                    sum[0] += weight * f64::from(l);
+                    sum[1] += weight;
                 }
-            });
+            }
+            sum
+        })
+        .collect();
+    values
+        .par_chunks_mut(width)
+        .enumerate()
+        .for_each(|(y, row)| {
+            for (x, l) in row.iter_mut().enumerate() {
+                if !l.is_finite() {
+                    continue;
+                }
+                let mut sum = [0.; 2];
+                for (k, &weight) in kernel.iter().enumerate() {
+                    let t = rows[(y + k).saturating_sub(radius).min(height - 1) * width + x];
+                    sum[0] += weight * t[0];
+                    sum[1] += weight * t[1];
+                }
+                *l += amount * soft_threshold(*l - (sum[0] / sum[1]) as f32, threshold);
+            }
+        });
+}
+
+pub(crate) fn render(
+    plan: &Plan,
+    region: [f32; 4],
+    width: usize,
+    height: usize,
+    mut sample: impl FnMut([f32; 4], usize, usize) -> Result<Rendered>,
+) -> Result<Rendered> {
+    let Some(source) = plan.native else {
+        return render_tiles(plan, region, width, height, sample);
     };
-    pass(values, work, false);
-    pass(work, values, true);
+    let size = [width, height];
+    let mut native_region = [0.; 4];
+    let mut native_size = [0; 2];
+    let mut offset = [0.; 2];
+    let mut step = [0.; 2];
+    for axis in 0..2 {
+        let full = source[axis] as f64;
+        step[axis] = f64::from(region[axis + 2]) * full / size[axis] as f64;
+        let first = f64::from(region[axis]) * full + 0.5 * step[axis] - 0.5;
+        offset[axis] = first - first.floor() + 0.5;
+        native_size[axis] =
+            ((offset[axis] - 0.5) + (size[axis] - 1) as f64 * step[axis]).floor() as usize + 2;
+        native_region[axis] = (first.floor() / full) as f32;
+        native_region[axis + 2] = (native_size[axis] as f64 / full) as f32;
+    }
+    let native = render_tiles(
+        plan,
+        native_region,
+        native_size[0],
+        native_size[1],
+        &mut sample,
+    )?;
+    let pixels = (0..pixel_count(width, height, 1)?)
+        .into_par_iter()
+        .map(|i| {
+            let uv = [i % width, i / width].map(|v| v as f64);
+            native.sample_bilinear(
+                ((offset[0] + uv[0] * step[0]) / native.width as f64) as f32,
+                ((offset[1] + uv[1] * step[1]) / native.height as f64) as f32,
+            )
+        })
+        .collect();
+    Ok(Rendered {
+        width,
+        height,
+        pixels,
+    })
 }
 
 /// Render overlapping bounded tiles, discard their aprons, and copy only the
 /// requested interior. Coordinates use the caller's original pixel lattice.
-pub(crate) fn render(
+fn render_tiles(
     plan: &Plan,
     region: [f32; 4],
     width: usize,
@@ -320,23 +286,35 @@ pub(crate) fn render(
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(count)?;
     pixels.resize(count, [0.; 4]);
-    for y in (0..height).step_by(256) {
-        for x in (0..width).step_by(512) {
-            let tw = (width - x).min(512);
-            let th = (height - y).min(256);
+    // Amortize the overlapping borders when a broad filter is active.
+    let interior = plan.apron.min(256) * 4;
+    let tile_width = 512.max(interior);
+    let tile_height = 256.max(interior);
+    for y in (0..height).step_by(tile_height) {
+        for x in (0..width).step_by(tile_width) {
+            let tw = (width - x).min(tile_width);
+            let th = (height - y).min(tile_height);
             let pad = plan.apron;
+            let aligned_pad = |axis: usize, start: usize, length: usize| {
+                let origin =
+                    (f64::from(region[axis]) * length as f64 / f64::from(region[axis + 2])).round();
+                let phase = (origin + start as f64 - pad as f64).rem_euclid(plan.alignment as f64);
+                pad.checked_add(phase as usize)
+                    .ok_or_else(|| anyhow::anyhow!("Detail apron overflow"))
+            };
+            let left = aligned_pad(0, x, width)?;
+            let top = aligned_pad(1, y, height)?;
             let w = tw
-                .checked_add(
-                    pad.checked_mul(2)
-                        .ok_or_else(|| anyhow::anyhow!("Detail apron overflow"))?,
-                )
+                .checked_add(left)
+                .and_then(|v| v.checked_add(pad))
                 .ok_or_else(|| anyhow::anyhow!("Detail width overflow"))?;
             let h = th
-                .checked_add(pad * 2)
+                .checked_add(top)
+                .and_then(|v| v.checked_add(pad))
                 .ok_or_else(|| anyhow::anyhow!("Detail height overflow"))?;
             let tile_region = [
-                region[0] + (x as f64 - pad as f64) as f32 * region[2] / width as f32,
-                region[1] + (y as f64 - pad as f64) as f32 * region[3] / height as f32,
+                region[0] + (x as f64 - left as f64) as f32 * region[2] / width as f32,
+                region[1] + (y as f64 - top as f64) as f32 * region[3] / height as f32,
                 w as f32 * region[2] / width as f32,
                 h as f32 * region[3] / height as f32,
             ];
@@ -344,7 +322,7 @@ pub(crate) fn render(
             plan.apply(&mut tile)?;
             for row in 0..th {
                 pixels[(y + row) * width + x..(y + row) * width + x + tw].copy_from_slice(
-                    &tile.pixels[(row + pad) * w + pad..(row + pad) * w + pad + tw],
+                    &tile.pixels[(row + top) * w + left..(row + top) * w + left + tw],
                 );
             }
         }
@@ -380,26 +358,41 @@ mod tests {
     }
     #[test]
     fn neighbouring_export_strips_and_viewports_have_no_detail_seams() {
-        let detail = DetailEdits {
-            sharpen: 2.,
-            local_contrast: 1.,
-            sharpen_radius: Some(3.),
-        };
-        let region = [0., 0., 1., 1.];
-        let plan = Plan::new(&detail, region, [640, 320], [640, 320]).unwrap();
-        let full = render(&plan, region, 640, 320, sample).unwrap();
-        let sub = [0.2, 0.4, 0.6, 0.3];
-        let sub_plan = Plan::new(&detail, sub, [384, 96], [640, 320]).unwrap();
-        let strip = render(&sub_plan, sub, 384, 96, sample).unwrap();
-        let error = (0..96)
-            .flat_map(|y| (0..384).map(move |x| (y, x)))
-            .flat_map(|(y, x)| (0..4).map(move |c| (y, x, c)))
-            .map(|(y, x, c)| {
-                (full.pixels[(y + 128) * 640 + x + 128][c] - strip.pixels[y * 384 + x][c]).abs()
-            })
-            .fold(0., f32::max);
-        assert!(error < 2e-6, "{error}");
+        // Dyadic coordinates give every render exactly the same input samples.
+        // The viewport starts off both grids and crosses an internal tile boundary.
+        for mode in [
+            LocalContrastMode::LocalLaplacian,
+            LocalContrastMode::BilateralGrid,
+        ] {
+            let mut detail = DetailEdits {
+                sharpen: 2.,
+                local_contrast: 1.,
+                sharpen_radius: Some(3.),
+                ..Default::default()
+            };
+            detail.local.mode = mode;
+            detail.local.coarseness = 13.;
+            let full_region = [0., 0., 1., 1.];
+            let plan = Plan::new(&detail, full_region, [1024, 512], [1024, 512]).unwrap();
+            let full = render(&plan, full_region, 1024, 512, sample).unwrap();
+            let sub = [253. / 1024., 127. / 512., 384. / 1024., 192. / 512.];
+            let plan = Plan::new(&detail, sub, [384, 192], [1024, 512]).unwrap();
+            let strip = render(&plan, sub, 384, 192, sample).unwrap();
+            for y in 0..192 {
+                for x in 0..384 {
+                    let a = full.pixels[(y + 127) * 1024 + x + 253];
+                    let b = strip.pixels[y * 384 + x];
+                    for c in 0..4 {
+                        assert!(
+                            (a[c] - b[c]).abs() < 2e-6,
+                            "{mode:?} ({x},{y}): {a:?} vs {b:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
+
     #[test]
     fn radius_resolves_different_frequencies_and_local_contrast_boosts_broad_texture() {
         let response = |period: f32, detail: DetailEdits| {
@@ -428,6 +421,7 @@ mod tests {
             sharpen: 2.,
             sharpen_radius: Some(radius),
             local_contrast: 0.,
+            ..Default::default()
         };
         assert!(response(12., sharpen(2.)) > response(12., sharpen(0.5)) + 0.01);
         let local = DetailEdits {
@@ -438,37 +432,154 @@ mod tests {
     }
 
     #[test]
-    fn transparent_borders_and_strong_steps_do_not_create_halos_or_clip_hdr() {
-        let mut image = Rendered {
-            width: 65,
-            height: 33,
-            pixels: (0..65 * 33)
-                .map(|i| {
-                    let v = if i % 65 < 32 { 2. } else { 4. };
-                    [v, v * 0.75, v * 0.5, if i % 65 < 3 { 0. } else { 1. }]
-                })
-                .collect(),
-        };
-        let before = image.pixels.clone();
-        let plan = Plan::new(
-            &DetailEdits {
-                sharpen: 4.,
-                local_contrast: 2.,
-                sharpen_radius: Some(4.),
-            },
-            [0., 0., 1., 1.],
-            [65, 33],
-            [65, 33],
-        )
-        .unwrap();
-        plan.apply(&mut image).unwrap();
-        for (p, old) in image.pixels.iter().zip(before) {
-            assert_eq!(p[3], old[3]);
-            for c in 0..3 {
-                assert!((p[c] - old[c]).abs() < 1e-6, "{p:?} vs {old:?}");
+    fn gaussian_step_response_grows_with_amount_and_respects_threshold_and_transparency() {
+        let radius = 3.05;
+        // A one-dimensional step has an analytic unsharp response. At the
+        // boundary the blur includes exactly half of the off-center weights.
+        let tail: f64 = (1..=8)
+            .map(|x| (-0.5 * (f64::from(x) / radius).powi(2)).exp())
+            .sum();
+        let edge = 50. * tail / (1. + 2. * tail);
+        for (amount, threshold) in [(1., 0.), (4., 0.5), (4., 30.)] {
+            let mut image = Rendered {
+                width: 65,
+                height: 33,
+                pixels: (0..65 * 33)
+                    .map(|i| {
+                        let l = if i % 65 < 3 {
+                            150.
+                        } else if i % 65 < 32 {
+                            65.
+                        } else {
+                            115.
+                        };
+                        let v = luminance_from_lightness(l);
+                        [v, v, v, if i % 65 < 3 { 0. } else { 1. }]
+                    })
+                    .collect(),
+            };
+            let before = image.pixels.clone();
+            let edits = DetailEdits {
+                sharpen: amount,
+                sharpen_threshold: threshold,
+                sharpen_radius: Some(radius as f32),
+                ..Default::default()
+            };
+            Plan::new(&edits, [0., 0., 1., 1.], [65, 33], [65, 33])
+                .unwrap()
+                .apply(&mut image)
+                .unwrap();
+            let response = amount * (edge as f32 - threshold).max(0.);
+            for (x, expected) in [
+                (3, 65.),
+                (31, 65. - response),
+                (32, 115. + response),
+                (54, 115.),
+            ] {
+                let actual = lightness(image.pixels[16 * 65 + x][0]);
+                assert!(
+                    (actual - expected).abs() < 1e-4,
+                    "{x}: {actual} vs {expected}"
+                );
+            }
+            for (p, old) in image.pixels.iter().zip(before) {
+                assert_eq!(p[3], old[3]);
+                if old[3] == 0. {
+                    assert_eq!(*p, old);
+                }
             }
         }
     }
+
+    #[test]
+    fn local_controls_select_tones_and_spatial_scales() {
+        let width = 128;
+        let original: Vec<_> = (0..width * 32)
+            .map(|i| match i % width {
+                35..=45 => 20.,
+                80..=90 => 80.,
+                _ => 50.,
+            })
+            .collect();
+        let responses = |edits: &DetailEdits| {
+            let mut values = original.clone();
+            match edits.local.mode {
+                LocalContrastMode::LocalLaplacian => {
+                    laplacian::apply(&mut values, width, 32, edits)
+                }
+                LocalContrastMode::BilateralGrid => {
+                    bilateral::apply(&mut values, width, edits.local.coarseness as usize, edits)
+                }
+            }
+            [40, 85].map(|x| values[16 * width + x] - original[16 * width + x])
+        };
+        let mut e = DetailEdits::default();
+        e.local.midtone_range = 0.1;
+        e.local.shadows = 0.;
+        assert!(e.enabled());
+        let lift = responses(&e);
+        assert!(lift[0] > 5. && lift[0] > lift[1].abs(), "{lift:?}");
+        e.local.shadows = 1.;
+        e.local.highlights = 0.;
+        let compress = responses(&e);
+        assert!(
+            compress[1] < -5. && compress[1].abs() > compress[0].abs(),
+            "{compress:?}"
+        );
+        e.local.highlights = 1.;
+        e.local_contrast = 1.;
+        let narrow = responses(&e);
+        e.local.midtone_range = 1.;
+        let wide = responses(&e);
+        assert!(wide[0] < narrow[0] - 5. && wide[1] > narrow[1] + 5.);
+        for mode in [
+            LocalContrastMode::LocalLaplacian,
+            LocalContrastMode::BilateralGrid,
+        ] {
+            e.local.mode = mode;
+            e.local_contrast = -1.;
+            assert!(e.enabled());
+            let smooth = responses(&e);
+            e.local_contrast = 1.;
+            let boost = responses(&e);
+            assert!(smooth[0] > 1. && smooth[1] < -1. && boost[0] < -1. && boost[1] > 1.);
+        }
+        e.local.contrast = 1.;
+        let protected = responses(&e);
+        e.local.contrast = 100.;
+        let broad = responses(&e);
+        e.local.coarseness = 3.;
+        let fine = responses(&e);
+        assert!(broad[1] > protected[1] + 5. && broad[1] > fine[1] + 5.);
+        e.local_contrast = 0.;
+        e.local.highlights = 0.;
+        assert!(!e.enabled());
+    }
+
+    #[test]
+    fn magnification_interpolates_the_filtered_native_image() {
+        let detail = DetailEdits {
+            sharpen: 4.,
+            sharpen_radius: Some(3.05),
+            ..Default::default()
+        };
+        let region = [0., 0., 1., 1.];
+        let plan = Plan::new(&detail, region, [128, 64], [128, 64]).unwrap();
+        let full = render(&plan, region, 128, 64, sample).unwrap();
+        let crop = [0.25, 0.25, 0.25, 0.25];
+        let zoom = Plan::new(&detail, crop, [192, 96], [128, 64]).unwrap();
+        let actual = render(&zoom, crop, 192, 96, sample).unwrap();
+        for (i, pixel) in actual.pixels.iter().enumerate() {
+            let u = (0.25 + ((i % 192) as f64 + 0.5) / 768.) as f32;
+            let v = (0.25 + ((i / 192) as f64 + 0.5) / 384.) as f32;
+            let expected = full.sample_bilinear(u, v);
+            assert!(
+                (pixel[0] - expected[0]).abs() < 3e-6,
+                "{i}: {pixel:?} vs {expected:?}"
+            );
+        }
+    }
+
     #[test]
     fn detail_boosts_texture_preserves_rgb_ratios_and_suppresses_tiny_noise() {
         let mut image = sample([0., 0., 1., 1.], 128, 64).unwrap();

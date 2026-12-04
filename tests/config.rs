@@ -1,6 +1,6 @@
 use rawpuppy::{
     config::{Config, Module, ModuleDefaults},
-    edits::{Edits, ReconstructionPreset},
+    edits::{Edits, LocalContrastMode, ReconstructionPreset},
     input::SensorImage,
     sidecar,
 };
@@ -66,6 +66,10 @@ fn invalid_config_is_reported_without_replacing_the_file() {
         "[defaults.light]\nexposure = 40\n",
         "[defaults.color]\nsaturation = -1\n",
         "[defaults.detail]\nsharpen = 5\n",
+        "[defaults.detail]\nsharpen_threshold = -0.01\n",
+        "[defaults.detail.local]\nmidtone_range = 0.0\n",
+        "[defaults.detail.local]\ncontrast = nan\n",
+        "[defaults.detail.local]\nmode = 'unknown'\n",
         "[defaults.sensor]\ndenoise = inf\n",
         "[defaults.sensor]\nreconstruction_preset = 'unknown'\n",
         "[ui",
@@ -97,6 +101,14 @@ fn captured_defaults_exclude_photo_specific_edits_and_existing_sidecars_win() {
     edited.tone.saturation = 1.1;
     edited.detail.sharpen = 0.3;
     edited.detail.sharpen_radius = Some(2.1);
+    edited.detail.sharpen_threshold = 1.3;
+    edited.detail.local_contrast = -0.4;
+    edited.detail.local.mode = LocalContrastMode::BilateralGrid;
+    edited.detail.local.coarseness = 32.;
+    edited.detail.local.contrast = 12.;
+    edited.detail.local.midtone_range = 0.3;
+    edited.detail.local.highlights = 1.2;
+    edited.detail.local.shadows = 0.7;
     edited.raw.hot_pixels = true;
     edited.raw.reconstruction_preset = ReconstructionPreset::Quality;
     edited.raw.original_luma_percent = 27.;
@@ -107,8 +119,7 @@ fn captured_defaults_exclude_photo_specific_edits_and_existing_sidecars_win() {
     assert_eq!(next.scene.exposure, 1.25);
     assert_eq!(next.scene.vignette, [0.5, 0.1]);
     assert_eq!(next.tone.saturation, 1.1);
-    assert_eq!(next.detail.sharpen, 0.3);
-    assert_eq!(next.detail.sharpen_radius, Some(2.1));
+    assert_eq!(next.detail, edited.detail);
     assert!(next.raw.hot_pixels);
     assert_eq!(next.raw.original_luma_percent, 0.);
     assert_eq!(next.raw.reconstruction_preset, ReconstructionPreset::Fast);

@@ -32,7 +32,16 @@ saturation = 1.05
 [defaults.detail]
 sharpen = 0.2
 sharpen_radius = 1.2
-local_contrast = 0.0
+sharpen_threshold = 0.5
+local_contrast = 0.0 # signed gain relative to the neutral 100% Detail setting
+
+[defaults.detail.local]
+mode = "local_laplacian"
+shadows = 1.0
+highlights = 1.0
+midtone_range = 0.5
+coarseness = 50.0
+contrast = 20.0
 
 [defaults.sensor]
 hot_pixels = false
@@ -47,7 +56,7 @@ original_luma_percent = 0.0
 
 **Save as default** in Light, Tone mapping, Detail and Sensor saves the
 corresponding values for future photos. Light saves exposure and vignetting;
-Tone mapping saves saturation. Detail saves sharpening amount, radius and local contrast. Sensor saves the reconstruction preset, original luma percentage, hot-pixel
+Tone mapping saves saturation. Detail saves sharpening amount, radius and threshold, the local contrast mode, and the settings for both modes. Sensor saves the reconstruction preset, original luma percentage, hot-pixel
 correction, denoising ISO override and highlight recovery setting.
 Illuminant, channel calibration, geometry, graduated filters, retouch and generated
 fills remain photo-specific.

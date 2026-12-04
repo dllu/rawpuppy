@@ -49,31 +49,46 @@ shoulder at every purity setting.
 
 ## Detail
 
-Judge **Sharpen amount** and **Sharpen radius** at 100%. Radius is the Gaussian
-standard deviation in full-resolution output pixels, from 0.4 to 4. Increasing
-it emphasizes wider transitions. Amount runs from 0 to 4. New photos start at
-1.2 px and 0.2 amount. The filter thresholds small luminance differences, rejects
-neighbors across strong edges, and limits overshoot at edges and on flat plateaus.
+### Sharpening
 
-**Local contrast** runs from 0 to 2 and starts at zero. It enhances structure
-between a fine and a broad edge-aware average. The broad scale follows the
-shorter image dimension. A threshold on this band keeps slight sky variations
-quiet, and a soft limit controls the strongest changes. Both filters use a
-single RGB gain derived from log luminance, including for HDR output.
+Judge edges at 100%. **Radius** sets the standard deviation of the Gaussian
+blur in full-resolution pixels. **Amount** multiplies the difference between
+each pixel’s CIE lightness (L*) and that blur. **Threshold** subtracts a noise
+floor from the magnitude of the difference before amplification. Raising it
+keeps subtle variations in smooth areas quiet. New photos start at 1.2 px,
+amount 0.2 and threshold 0.5 L*.
 
-Opening an older sidecar retains its original detail rendering. Changing a
-detail control switches that photo to the adjustable filter. Undo restores the
-previous rendering. Both detail amounts and the radius can be saved as editor
-defaults.
+Large radii spread the edge enhancement farther into each side of the edge.
+High amounts can make those light and dark halos visible and can drive an
+SDR export to black or white. At higher magnification the viewer interpolates
+the filtered full-resolution pixels. [Darktable sharpen manual](https://docs.darktable.org/usermanual/development/en/module-reference/processing-modules/sharpen/)
 
-Detail runs after retouch, curves, toning and generated fills, before output
-color conversion. Preview and export share the same CPU filter on bounded tiles
-with overlapping borders. Photo composition uses the selected CPU or GPU
-backend. Saved fills keep their recipe hashes when detail changes. The generation
-context and perspective analysis exclude this output stage. Setting both amounts
-to zero skips spatial processing.
+### Local contrast
 
-Darktable documents [line-based leveling](https://www.darktable.org/2024/12/howto-in-5.0/)
-and the processing controls that informed these independent filters in its [sharpen](https://docs.darktable.org/usermanual/development/en/module-reference/processing-modules/sharpen/)
-and [local contrast](https://docs.darktable.org/usermanual/development/en/module-reference/processing-modules/local-contrast/)
-manuals.
+**Detail** is neutral at 100% in both modes. Lower it to soften texture or
+raise it to enhance texture.
+
+- **Local Laplacian** adjusts contrast at several spatial scales. Lower
+  **Shadows** to lift dark features near bright ones, or lower **Highlights**
+  to compress bright features near dark ones. Both are neutral at 1×.
+  **Mid-tone range** sets the width of the lightness interval where Detail
+  has the strongest influence.
+- **Bilateral grid** uses **Coarseness** in full-resolution pixels to select
+  the size of the features being adjusted. **Contrast** sets the lightness
+  range in L*. Small values protect boundaries between dissimilar tones.
+
+Both sets of controls retain their settings when switching modes. [Darktable local contrast manual](https://docs.darktable.org/usermanual/development/en/module-reference/processing-modules/local-contrast/)
+
+### Rendering and saved edits
+
+Local contrast runs before sharpening, after retouch, curves, toning and saved
+fills. Both filters use a shared lightness adjustment for all three RGB
+channels and preserve positive-luminance chromaticity and HDR headroom.
+Preview and export use the same tiled filters. Overlapping borders and
+image-aligned grids keep neighboring strips consistent. Saved fills keep
+their recipe hashes when detail changes.
+
+Existing adjustable-radius photos use the corrected filters as soon as they
+open. Historical fixed-radius photos keep their original response until a
+detail control is edited. Undo restores the previous settings. **Save as
+default** in the Detail group saves both subsections for new photos.

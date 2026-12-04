@@ -83,6 +83,7 @@ fn float_tiff_hdr_survives_import_exposure_and_exr_export() {
         assert_eq!(source.data, expected);
         assert!(!source.raw_integer);
         let mut edits = Edits::for_image(&source);
+        edits.detail.sharpen = 0.; // Isolate the exposure response of these three pixels.
         edits.tone.mapper = ToneMapper::Linear;
         edits.scene.exposure = 1.;
         let output = Pipeline::compile(&source, &edits)

@@ -32,6 +32,7 @@ mod canvas;
 mod clipboard;
 mod controls;
 mod curve;
+mod detail;
 mod display_state;
 mod document;
 mod framing;

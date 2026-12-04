@@ -40,38 +40,86 @@ pub struct DetailEdits {
     /// Gaussian sigma in full-resolution output pixels. Absent in fixed-radius recipes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sharpen_radius: Option<f32>,
+    pub sharpen_threshold: f32,
+    /// Signed change in local detail. Zero is neutral.
     pub local_contrast: f32,
+    pub local: LocalContrastSettings,
 }
 impl Default for DetailEdits {
     fn default() -> Self {
         Self {
             sharpen: 0.,
             sharpen_radius: Some(Self::DEFAULT_RADIUS),
+            sharpen_threshold: Self::DEFAULT_THRESHOLD,
             local_contrast: 0.,
+            local: LocalContrastSettings::default(),
         }
     }
 }
 
 impl DetailEdits {
     pub const DEFAULT_RADIUS: f32 = 1.2;
-    pub const RADIUS: std::ops::RangeInclusive<f32> = 0.4..=4.;
+    pub const DEFAULT_THRESHOLD: f32 = 0.5;
+    pub const THRESHOLD: std::ops::RangeInclusive<f32> = 0. ..=100.;
+    pub const RADIUS: std::ops::RangeInclusive<f32> = 0. ..=99.;
     pub const SHARPEN: std::ops::RangeInclusive<f32> = 0. ..=4.;
-    pub const LOCAL_CONTRAST: std::ops::RangeInclusive<f32> = 0. ..=2.;
+    pub const LOCAL_CONTRAST: std::ops::RangeInclusive<f32> = -1. ..=4.;
 
     pub(crate) fn filter_radius(&self) -> Option<f32> {
         // Amounts beyond the old sliders always request the adjustable filter,
         // including in a hand-written recipe that only sets local contrast.
         self.sharpen_radius.or_else(|| {
-            (self.sharpen > 1. || self.local_contrast > 1.).then_some(Self::DEFAULT_RADIUS)
+            (self.sharpen > 1.
+                || !(0. ..=1.).contains(&self.local_contrast)
+                || self.sharpen_threshold != Self::DEFAULT_THRESHOLD
+                || self.local != LocalContrastSettings::default())
+            .then_some(Self::DEFAULT_RADIUS)
         })
     }
 
     pub fn enabled(&self) -> bool {
-        self.sharpen > 0. || self.local_contrast > 0.
+        (self.sharpen > 0. && self.sharpen_radius != Some(0.)) || self.local_enabled()
+    }
+
+    pub(crate) fn local_enabled(&self) -> bool {
+        self.local_contrast != 0.
+            || (self.local.mode == LocalContrastMode::LocalLaplacian
+                && (self.local.shadows != 1. || self.local.highlights != 1.))
     }
 
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalContrastMode {
+    #[default]
+    LocalLaplacian,
+    BilateralGrid,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct LocalContrastSettings {
+    pub mode: LocalContrastMode,
+    pub highlights: f32,
+    pub shadows: f32,
+    pub midtone_range: f32,
+    pub coarseness: f32,
+    pub contrast: f32,
+}
+impl Default for LocalContrastSettings {
+    fn default() -> Self {
+        Self {
+            mode: LocalContrastMode::LocalLaplacian,
+            highlights: 1.,
+            shadows: 1.,
+            midtone_range: 0.5,
+            coarseness: 50.,
+            contrast: 20.,
+        }
     }
 }
 
@@ -427,11 +475,17 @@ impl Edits {
         ensure!(
             DetailEdits::SHARPEN.contains(&self.detail.sharpen)
                 && DetailEdits::LOCAL_CONTRAST.contains(&self.detail.local_contrast)
+                && DetailEdits::THRESHOLD.contains(&self.detail.sharpen_threshold)
+                && (0. ..=2.).contains(&self.detail.local.highlights)
+                && (0. ..=2.).contains(&self.detail.local.shadows)
+                && (0.001..=1.).contains(&self.detail.local.midtone_range)
+                && (3. ..=100.).contains(&self.detail.local.coarseness)
+                && (1. ..=100.).contains(&self.detail.local.contrast)
                 && self
                     .detail
                     .sharpen_radius
                     .is_none_or(|radius| DetailEdits::RADIUS.contains(&radius)),
-            "Invalid detail amount or sharpening radius"
+            "Invalid sharpening or local contrast setting"
         );
         ensure!(
             self.version == 1,

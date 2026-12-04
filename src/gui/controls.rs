@@ -2,10 +2,7 @@
 use super::sliders::exposure_slider;
 pub(super) use super::sliders::{TrackScale, angle_slider, parameter_slider, slider};
 use super::*;
-use crate::{
-    config::Module,
-    edits::{DetailEdits, ReconstructionPreset},
-};
+use crate::{config::Module, edits::ReconstructionPreset};
 
 #[derive(Default)]
 pub(super) struct Sidebar {
@@ -125,45 +122,6 @@ fn section_active(section: Section, edits: &Edits) -> bool {
         Section::Retouch => !edits.display.retouch.is_empty(),
         Section::Ai => !edits.display.synthesis.is_empty(),
         Section::Output => false,
-    }
-}
-
-fn detail_sliders(ui: &mut egui::Ui, detail: &mut DetailEdits) {
-    let previous = (detail.sharpen, detail.local_contrast);
-    let old_radius = detail.sharpen_radius.unwrap_or(DetailEdits::DEFAULT_RADIUS);
-    let mut radius = old_radius;
-    slider(
-        ui,
-        &mut detail.sharpen,
-        DetailEdits::SHARPEN,
-        "Sharpen amount",
-        "",
-    );
-    let radius_hint = if detail.filter_radius().is_none() {
-        "Changing a detail setting upgrades this photo from the original fixed-radius filter."
-    } else {
-        "Gaussian radius in full-resolution pixels"
-    };
-    super::sliders::parameter_slider_with_reset(
-        ui,
-        &mut radius,
-        DetailEdits::RADIUS,
-        DetailEdits::RADIUS,
-        "Sharpen radius",
-        " px",
-        TrackScale::Linear,
-        Some(DetailEdits::DEFAULT_RADIUS),
-    )
-    .on_hover_text(radius_hint);
-    slider(
-        ui,
-        &mut detail.local_contrast,
-        DetailEdits::LOCAL_CONTRAST,
-        "Local contrast",
-        "",
-    );
-    if radius != old_radius || previous != (detail.sharpen, detail.local_contrast) {
-        detail.sharpen_radius = Some(radius);
     }
 }
 
@@ -557,7 +515,7 @@ impl Editor {
                                 }
                             });
                             Section::Detail.show(ui, &previous, |ui, active| {
-                                detail_sliders(ui, &mut self.edits.detail);
+                                super::detail::controls(ui, &mut self.edits.detail);
                                 ui.label(
                                     egui::RichText::new("View at 100% to judge fine detail.")
                                         .small()

@@ -1,6 +1,6 @@
 //! Editor preferences and portable, photo-independent module defaults.
 use crate::{
-    edits::{DetailEdits, Edits, ReconstructionPreset},
+    edits::{DetailEdits, Edits, LocalContrastSettings, ReconstructionPreset},
     input::SensorImage,
 };
 use anyhow::{Context, Result, ensure};
@@ -79,7 +79,9 @@ impl Default for ColorDefaults {
 pub struct DetailDefaults {
     pub sharpen: f32,
     pub sharpen_radius: f32,
+    pub sharpen_threshold: f32,
     pub local_contrast: f32,
+    pub local: LocalContrastSettings,
 }
 impl Default for DetailDefaults {
     fn default() -> Self {
@@ -87,6 +89,8 @@ impl Default for DetailDefaults {
             sharpen: 0.2,
             sharpen_radius: DetailEdits::DEFAULT_RADIUS,
             local_contrast: 0.,
+            sharpen_threshold: DetailEdits::DEFAULT_THRESHOLD,
+            local: LocalContrastSettings::default(),
         }
     }
 }
@@ -144,6 +148,8 @@ impl ModuleDefaults {
             sharpen: self.detail.sharpen,
             sharpen_radius: Some(self.detail.sharpen_radius),
             local_contrast: self.detail.local_contrast,
+            sharpen_threshold: self.detail.sharpen_threshold,
+            local: self.detail.local,
         };
         edits.raw.hot_pixels = self.sensor.hot_pixels;
         edits.raw.denoise_iso = self.sensor.denoise_iso;
@@ -170,6 +176,8 @@ impl ModuleDefaults {
                         .sharpen_radius
                         .unwrap_or(DetailEdits::DEFAULT_RADIUS),
                     local_contrast: edits.detail.local_contrast,
+                    sharpen_threshold: edits.detail.sharpen_threshold,
+                    local: edits.detail.local,
                 }
             }
             Module::Sensor => {

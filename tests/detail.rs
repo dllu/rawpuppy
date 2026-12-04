@@ -1,5 +1,5 @@
 use rawpuppy::{
-    edits::{DetailEdits, Edits},
+    edits::{DetailEdits, Edits, LocalContrastMode},
     input::SensorImage,
     pipeline::Pipeline,
     render::{Backend, Renderer},
@@ -18,6 +18,10 @@ fn detail_roundtrips_without_invalidating_saved_fills_or_changing_legacy_recipes
         local_contrast: 0.25,
         ..Default::default()
     };
+    edits.detail.sharpen_threshold = 2.1;
+    edits.detail.local.mode = LocalContrastMode::BilateralGrid;
+    edits.detail.local.coarseness = 25.;
+    edits.detail.local.contrast = 5.;
     assert_eq!(synthesis::recipe_hash(&edits).unwrap(), hash);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("photo.rawpuppy.xmp");
@@ -50,7 +54,7 @@ fn detail_roundtrips_without_invalidating_saved_fills_or_changing_legacy_recipes
         .render(None)
         .unwrap();
     assert_eq!(actual.pixels, explicit.pixels);
-    for radius in [0., 4.01, f32::NAN] {
+    for radius in [-0.01, 99.01, f32::NAN] {
         edits.detail.sharpen_radius = Some(radius);
         assert!(edits.validate().is_err());
     }

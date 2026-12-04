@@ -52,6 +52,48 @@ pub struct Rendered {
     pub pixels: Vec<[f32; 4]>,
 }
 
+impl Rendered {
+    pub(crate) fn sample_bilinear(&self, u: f32, v: f32) -> [f32; 4] {
+        let x = (u * self.width as f32 - 0.5).clamp(0., (self.width - 1) as f32);
+        let y = (v * self.height as f32 - 0.5).clamp(0., (self.height - 1) as f32);
+        let ix = x.floor() as usize;
+        let iy = y.floor() as usize;
+        let tx = x - ix as f32;
+        let ty = y - iy as f32;
+        let a = self.pixels[iy * self.width + ix];
+        let b = self.pixels[iy * self.width + (ix + 1).min(self.width - 1)];
+        let c = self.pixels[(iy + 1).min(self.height - 1) * self.width + ix];
+        let d =
+            self.pixels[(iy + 1).min(self.height - 1) * self.width + (ix + 1).min(self.width - 1)];
+        // Premultiply while filtering so transparent context cannot create dark/color fringes.
+        let weights = [
+            (1. - tx) * (1. - ty),
+            tx * (1. - ty),
+            (1. - tx) * ty,
+            tx * ty,
+        ];
+        let mut out = [0.; 4];
+        let mut weight_sum = 0.;
+        for (p, w) in [a, b, c, d].into_iter().zip(weights) {
+            weight_sum += w;
+            for i in 0..3 {
+                out[i] += p[i] * p[3] * w;
+            }
+            out[3] += p[3] * w;
+        }
+        if out[3] > 0. {
+            let alpha = out[3];
+            for v in &mut out[..3] {
+                *v /= alpha;
+            }
+        }
+        // Floating-point bilinear weights can sum just below one. Normalize alpha
+        // as well as premultiplied RGB so an opaque layer cannot leave false gaps.
+        out[3] /= weight_sum;
+        out
+    }
+}
+
 impl<'a> Pipeline<'a> {
     pub fn compile(source: &'a SensorImage, edits: &'a Edits) -> Result<Self> {
         edits.validate()?;
