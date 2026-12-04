@@ -44,11 +44,10 @@ Bayer RAW editing uses AI joint demosaicing and denoising. **Fast** is the defau
 Choose **Quality** under **Sensor** for fine detail or a large print.
 On a GB10, open each photo in its own editor window or launch multiple exports.
 They share a memory-aware queue for up to four parallel reconstructions.
-For a source build, install uv and run the one-time setup below. It retrieves the verified models from public release assets and prepares the local accelerator.
+For a source build, install uv. Opening a Bayer RAW runs setup when the reconstruction runtime is missing or needs an upgrade. To prepare it ahead of time, run `cargo run --release -- setup-reconstruction`.
 [Model setup and device support](docs/learned-reconstruction.md)
 
 ```sh
-python3 tools/install_reconstruction.py
 cargo build --release
 cargo run --release
 cargo run --release -- edit photo.raf

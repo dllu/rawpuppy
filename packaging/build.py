@@ -109,6 +109,7 @@ def build(output):
         ("gpu" if mac else "cuda") + ",lcms2/static",
     ]
     env = os.environ.copy()
+    env["RAWPUPPY_DISTRIBUTION_BUILD"] = "1"
     if mac:
         env["MACOSX_DEPLOYMENT_TARGET"] = MAC_MIN
     if windows:

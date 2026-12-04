@@ -39,18 +39,36 @@ fn setup_command() -> Result<Command> {
     let bin = exe
         .parent()
         .context("Cannot locate the application directory")?;
+    let checkout = option_env!("RAWPUPPY_DISTRIBUTION_BUILD")
+        .is_none()
+        .then_some(Path::new(env!("CARGO_MANIFEST_DIR")));
+    setup_command_for(bin, checkout)
+}
+
+fn setup_command_for(bin: &Path, checkout: Option<&Path>) -> Result<Command> {
     let resources = bin.join(if cfg!(target_os = "macos") {
         "../Resources"
     } else {
         "resources"
     });
     let installer = resources.join("install_reconstruction.py");
-    ensure!(
-        installer.is_file(),
-        "AI reconstruction requires setup. In a source checkout run python3 tools/install_reconstruction.py"
-    );
-    let uv = bin.join(if cfg!(windows) { "uv.exe" } else { "uv" });
-    let mut command = Command::new(&uv);
+    let (installer, uv) = if installer.is_file() {
+        (
+            installer,
+            bin.join(if cfg!(windows) { "uv.exe" } else { "uv" }),
+        )
+    } else if let Some(root) = checkout {
+        let installer = root.join("tools/install_reconstruction.py");
+        ensure!(
+            installer.is_file(),
+            "Cannot find the RAW installer at {}",
+            installer.display()
+        );
+        (installer, "uv".into())
+    } else {
+        bail!("The RAW installer is missing. Extract or reinstall the complete Rawpuppy package.")
+    };
+    let mut command = reconstruction_command(&uv);
     command
         .args(["run", "--no-project", "--no-config", "--python", "3.12"])
         .arg(installer)
@@ -77,7 +95,7 @@ pub fn setup_reconstruction(options: &[std::ffi::OsString]) -> Result<()> {
     let status = command
         .args(options)
         .status()
-        .context("Starting the bundled RAW installer")?;
+        .context("Starting uv for RAW setup (source builds require uv on PATH)")?;
     ensure!(
         status.success(),
         "Reconstruction installer exited with {status}"
@@ -121,7 +139,7 @@ fn installed_profile(root: &Path, progress: &mut impl FnMut(Progress)) -> Result
         .stdout(log.try_clone()?)
         .stderr(log)
         .status()
-        .context("Starting the bundled RAW installer")?;
+        .context("Starting uv for RAW setup (source builds require uv on PATH)")?;
     ensure!(
         status.success(),
         "RAW setup failed. Check your internet connection and see {}. Run rawpuppy setup-reconstruction to retry.",
@@ -177,6 +195,18 @@ fn lock_file(path: &Path) -> Result<File> {
     Ok(file)
 }
 
+fn reconstruction_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    if std::env::var_os("LIBTORCH").is_some() || std::env::var_os("LIBTORCH_USE_PYTORCH").is_some()
+    {
+        // Both setup and inference import Torch from the private reconstruction environment.
+        command
+            .env_remove("LD_LIBRARY_PATH")
+            .env_remove("DYLD_LIBRARY_PATH");
+    }
+    command
+}
+
 fn worker(root: &Path) -> Result<BufReader<TcpStream>> {
     // Elect one launcher even when several editors encounter a cold cache together.
     let _startup = lock_file(&root.join("inference.lock"))?;
@@ -194,7 +224,7 @@ fn worker(root: &Path) -> Result<BufReader<TcpStream>> {
         "venv/bin/python"
     });
     let log = File::create(root.join("worker.log"))?;
-    let mut command = Command::new(&python);
+    let mut command = reconstruction_command(&python);
     command
         .current_dir(root)
         .args(["-I", "-m", "rawpuppy_corpus.worker"])
@@ -209,13 +239,6 @@ fn worker(root: &Path) -> Result<BufReader<TcpStream>> {
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
-    }
-    if std::env::var_os("LIBTORCH").is_some() || std::env::var_os("LIBTORCH_USE_PYTORCH").is_some()
-    {
-        // The synthesis runtime may use a different Torch/CUDA ABI.
-        command
-            .env_remove("LD_LIBRARY_PATH")
-            .env_remove("DYLD_LIBRARY_PATH");
     }
     let mut child = command.spawn().with_context(|| {
         format!(
@@ -597,6 +620,38 @@ pub(crate) fn reconstruct_with_progress(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_uses_the_checkout_or_the_complete_bundle() {
+        let temp = tempfile::tempdir().unwrap();
+        let bin = temp.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let source = setup_command_for(&bin, Some(checkout)).unwrap();
+        assert_eq!(source.get_program(), "uv");
+        assert_eq!(
+            source.get_args().last().unwrap(),
+            checkout.join("tools/install_reconstruction.py")
+        );
+        assert!(setup_command_for(&bin, None).is_err());
+
+        let resources = bin.join(if cfg!(target_os = "macos") {
+            "../Resources"
+        } else {
+            "resources"
+        });
+        fs::create_dir_all(&resources).unwrap();
+        let installer = resources.join("install_reconstruction.py");
+        File::create(&installer).unwrap();
+        for root in [Some(checkout), None] {
+            let bundled = setup_command_for(&bin, root).unwrap();
+            assert_eq!(
+                bundled.get_program(),
+                bin.join(if cfg!(windows) { "uv.exe" } else { "uv" })
+            );
+            assert_eq!(bundled.get_args().last().unwrap(), installer);
+        }
+    }
 
     #[test]
     fn failed_and_abandoned_jobs_release_their_payloads_without_touching_live_jobs() {

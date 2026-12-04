@@ -21,15 +21,14 @@ Both presets support RGGB, BGGR, GRBG and GBRG. RGB and monochrome inputs enter 
 
 **Built with DINOv3.** Open a Bayer photo in a native package. First use installs Python and the device-specific compute libraries in your user cache and primes both presets. Allow an internet connection, several minutes and several GB of free space. The package includes uv, both restoration checkpoints, Meta’s unchanged ConvNeXt-Small backbone, and its license. No Hugging Face account or token is needed. [Backbone download, provenance and license](https://github.com/dllu/rawpuppy/releases/tag/dinov3-4210200)
 
-For a source checkout, install uv and run the installer. It uses the same publicly downloadable, SHA-256-verified weights. [Get uv](https://docs.astral.sh/uv/getting-started/installation/)
+For a source checkout, install uv on your PATH and open a Bayer RAW. The editor runs the checkout’s installer as needed. It retrieves the same publicly downloadable, SHA-256-verified weights. [Get uv](https://docs.astral.sh/uv/getting-started/installation/)
 
 ```sh
-python3 tools/install_reconstruction.py
 cargo build --release
 target/release/rawpuppy edit photograph.raf
 ```
 
-Rawpuppy 0.1.4 upgrades earlier packaged runtimes when you open a Bayer file. Source builds can run the installer above. Setup reuses the weights and compatible GPU plans. The first open after upgrading rebuilds the cached RGB with the saved edits. If you are upgrading from before the smooth-sky correction in version 1.2, regenerate removal and corner fills made with those earlier pixels before exporting.
+To prepare the runtime ahead of time, run `rawpuppy setup-reconstruction` with the packaged executable or `cargo run --release -- setup-reconstruction` in a checkout. Setup reuses the weights and compatible GPU plans. The first open after upgrading rebuilds the cached RGB with the saved edits. If you are upgrading from before the smooth-sky correction in version 1.2, regenerate removal and corner fills made with those earlier pixels before exporting.
 
 Setup provisions a private Python 3.12 environment, verifies both restoration checkpoints and their shared backbone, and runs inference with each preset. Fast ships in the source tree. Source setup retrieves Quality (126 MiB) and the backbone if they are missing. To supply a previously downloaded copy, pass `--quality-weights /path/to/quality.safetensors`. First-time GPU plan compilation can take several minutes. Editing and switching presets work offline after setup. Rerun setup after changing the GPU or driver. [Release weights](https://github.com/dllu/demosaic/releases/tag/models-1) · [License notices](../runtime/licenses)
 
