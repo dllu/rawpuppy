@@ -791,3 +791,72 @@ fn pixel_inspection_renders_stable_native_pixels_through_a_crop_and_pan() {
     drop(send);
     worker.join().unwrap();
 }
+
+#[test]
+fn opening_a_bayer_starts_preparation_without_a_canvas_request() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("sensor.dng");
+    std::fs::write(
+        &path,
+        include_bytes!("../../../tests/data/package-bayer.dng"),
+    )
+    .unwrap();
+    // The fixture lacks embedded CA calibration. Preparation will fail before
+    // requiring a model installation, leaving the document available to edit.
+    let mut recipe = Edits::default();
+    recipe.raw.reconstruction_preset = crate::edits::ReconstructionPreset::DirectCa;
+    recipe.lens.mode = LensMode::EmbeddedV1;
+    recipe.lens.chromatic_aberration = true;
+    sidecar::save(&sidecar::path_for(&path), &recipe).unwrap();
+    let (send, requests) = mpsc::channel();
+    let (responses, receive) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        super::worker(requests, responses, egui::Context::default(), Backend::Cpu)
+    });
+    send.send(Work::Open {
+        id: 8,
+        path,
+        defaults: Default::default(),
+    })
+    .unwrap();
+    let next = || {
+        receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+    };
+    let Reply::Opened { image, edits, .. } = next() else {
+        panic!("Expected the editable document");
+    };
+    assert!(matches!(
+        next(),
+        Reply::Reconstruction {
+            scope: ErrorScope::Load(8),
+            ..
+        }
+    ));
+    send.send(Work::Render {
+        id: 12,
+        image,
+        edits,
+        region: crate::geometry::FULL_FRAME,
+        size: [16, 16],
+        overview: None,
+        profile: None,
+        hdr: false,
+        view: Default::default(),
+    })
+    .unwrap();
+    let Reply::Error {
+        scope: ErrorScope::Preview(12),
+        message,
+    } = next()
+    else {
+        panic!("Expected the preparation failure for this preview");
+    };
+    assert!(
+        message.contains("No chromatic aberration calibration"),
+        "{message}"
+    );
+    drop(send);
+    worker.join().unwrap();
+}

@@ -81,7 +81,7 @@ pub(super) enum Work {
 }
 pub(super) enum Reply {
     Reconstruction {
-        id: u64,
+        scope: ErrorScope,
         progress: crate::corpus::Progress,
     },
     Opened {
@@ -230,6 +230,13 @@ pub(super) enum PreviewPixels {
     Hdr(display::hdr::Frame),
 }
 
+struct OpeningFailure {
+    source: std::sync::Weak<SensorImage>,
+    raw: crate::edits::RawEdits,
+    lens: LensEdits,
+    error: anyhow::Error,
+}
+
 #[cfg(test)]
 pub(super) fn worker(
     rx: mpsc::Receiver<Work>,
@@ -252,6 +259,12 @@ pub(super) fn worker_with_progress(
     let mut perspective = crate::perspective::Engine::default();
     let mut display_encoder = display::Encoder::default();
     let mut overview_cache = None;
+    let mut opening_failure: Option<OpeningFailure> = None;
+    let mut queued_work = None;
+    let reconstruction_progress = |scope, progress| {
+        let _ = tx.send(Reply::Reconstruction { scope, progress });
+        ctx.request_repaint();
+    };
     let report_progress = |scope: ErrorScope, stage: String, fraction: Option<f32>| {
         if let Some(progress_tx) = &progress_tx {
             let _ = progress_tx.send(activity::ProgressUpdate {
@@ -267,7 +280,7 @@ pub(super) fn worker_with_progress(
             .as_ref()
             .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
     };
-    while let Ok(mut work) = rx.recv() {
+    while let Some(mut work) = queued_work.take().or_else(|| rx.recv().ok()) {
         // Coalesce only preview requests; durable save/export operations are always executed.
         while matches!(work, Work::Render { .. }) {
             match rx.try_recv() {
@@ -281,6 +294,7 @@ pub(super) fn worker_with_progress(
             Work::Export { path, .. } => Some(format!("Exporting {}", path.display())),
             _ => None,
         };
+        let mut prepare_after_open = None;
         let result: Result<Reply> = (|| match work {
             Work::Open { id, path, defaults } => {
                 overview_cache = None;
@@ -289,6 +303,10 @@ pub(super) fn worker_with_progress(
                 report_progress(scope, "Loading saved edits…".into(), Some(0.85));
                 let edits = sidecar::load_for_default(&path, defaults.for_image(&image))?;
                 renderer.set_document(path.clone());
+                opening_failure = None;
+                if image.cfa.is_some() {
+                    prepare_after_open = Some((image.clone(), edits.clone()));
+                }
                 Ok(Reply::Opened {
                     id,
                     path,
@@ -314,13 +332,19 @@ pub(super) fn worker_with_progress(
                     fill.recipe_sha256 == hash
                         && fill.source_color_revision == image.metadata.color_revision
                 });
+                // Deliver any failed opening attempt through the normal preview error path.
+                // Changing reconstruction settings or retrying starts a fresh attempt.
+                if let Some(failed) = opening_failure.take()
+                    && failed.source.ptr_eq(&Arc::downgrade(&image))
+                    && failed.raw == edits.raw
+                    && failed.lens == edits.lens
+                {
+                    return Err(failed.error);
+                }
                 let prepared = renderer.prepare_source_with_progress(
                     image.clone(),
                     &preview_edits,
-                    |progress| {
-                        let _ = tx.send(Reply::Reconstruction { id, progress });
-                        ctx.request_repaint();
-                    },
+                    |progress| reconstruction_progress(scope, progress),
                 )?;
                 let geometry = crate::geometry::Geometry::for_image(&prepared, &preview_edits)?;
                 let (region, size) = match view.sampling {
@@ -634,6 +658,32 @@ pub(super) fn worker_with_progress(
             break;
         }
         ctx.request_repaint();
+        // Opening publishes the editable document first. Source preparation needs
+        // only the saved recipe and can finish even if the canvas never gets a frame.
+        if let Some((image, edits)) = prepare_after_open {
+            // A newer open supersedes this document. A queued render can prepare
+            // its own source directly, including any settings already changed.
+            queued_work = match rx.try_recv() {
+                Ok(work) => Some(work),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => break,
+            };
+            if matches!(queued_work, Some(Work::Open { .. } | Work::Render { .. })) {
+                continue;
+            }
+            let source = Arc::downgrade(&image);
+            reconstruction_progress(scope, crate::corpus::Progress::Tiles([0, 0]));
+            if let Err(error) = renderer.prepare_source_with_progress(image, &edits, |progress| {
+                reconstruction_progress(scope, progress);
+            }) {
+                opening_failure = Some(OpeningFailure {
+                    source,
+                    raw: edits.raw,
+                    lens: edits.lens,
+                    error,
+                });
+            }
+        }
     }
 }
 

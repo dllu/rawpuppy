@@ -89,7 +89,7 @@ impl Editor {
             if let Err(error) = surface.poll() {
                 self.error = Some(error.to_string());
             }
-            if surface.pending() {
+            if surface.pending() && ctx.input(|input| input.focused) {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
         }

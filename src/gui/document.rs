@@ -405,7 +405,9 @@ impl Editor {
         }
         while let Ok(reply) = self.rx.try_recv() {
             match reply {
-                Reply::Reconstruction { id, progress } if id == self.generation => {
+                Reply::Reconstruction { scope, progress }
+                    if scope.applies(self.load_generation, self.generation) =>
+                {
                     self.reconstruction_progress = Some(progress);
                 }
                 Reply::Opened {

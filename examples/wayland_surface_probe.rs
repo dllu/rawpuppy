@@ -9,7 +9,7 @@ fn main() -> anyhow::Result<()> {
     };
     struct Probe {
         surface: Option<WaylandSurface>,
-        started: Instant,
+        first_poll: Instant,
         closed: bool,
         report: Arc<Mutex<Option<Result<bool, String>>>>,
     }
@@ -35,6 +35,11 @@ fn main() -> anyhow::Result<()> {
             if self.closed {
                 return;
             }
+            // Exercise a compositor that resumes delivering frames after a long pause.
+            if let Some(wait) = self.first_poll.checked_duration_since(Instant::now()) {
+                ctx.request_repaint_after(wait);
+                return;
+            }
             let result = self.surface.as_mut().unwrap().poll();
             match result {
                 Err(error) => {
@@ -50,7 +55,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 _ => {}
             }
-            if self.started.elapsed() > Duration::from_secs(5) {
+            if self.first_poll.elapsed() > Duration::from_secs(5) {
                 *self.report.lock().unwrap() = Some(Err("Probe timed out".into()));
                 self.closed = true;
             }
@@ -74,9 +79,14 @@ fn main() -> anyhow::Result<()> {
         Box::new(move |cc| {
             let window = cc.winit_window().ok_or("Missing native window")?.clone();
             let surface = WaylandSurface::bind(window)?.ok_or("Probe requires Wayland")?;
+            let delay = if std::env::args().any(|arg| arg == "--delay-first-poll") {
+                Duration::from_secs(4)
+            } else {
+                Duration::ZERO
+            };
             Ok(Box::new(Probe {
                 surface: Some(surface),
-                started: Instant::now(),
+                first_poll: Instant::now() + delay,
                 closed: false,
                 report: app_report,
             }))

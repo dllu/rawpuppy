@@ -1,14 +1,7 @@
 //! Explicit SDR source description on the owned native Wayland window.
 use anyhow::{Context, Result, ensure};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
-use std::{
-    any::Any,
-    collections::BTreeSet,
-    io::Write,
-    os::fd::AsFd,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{any::Any, collections::BTreeSet, io::Write, os::fd::AsFd, sync::Arc};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
     protocol::{wl_callback, wl_registry, wl_surface},
@@ -64,7 +57,6 @@ enum Phase {
 pub struct WaylandSurface {
     phase: Phase,
     state: State,
-    started: Instant,
     surface_id: wayland_backend::sys::client::ObjectId,
     control: Option<WpColorManagementSurfaceV1>,
     manager: Option<WpColorManagerV1>,
@@ -110,7 +102,6 @@ impl WaylandSurface {
         let binding = Self {
             phase: Phase::Globals,
             state: State::default(),
-            started: Instant::now(),
             surface_id,
             control: None,
             manager: None,
@@ -148,10 +139,8 @@ impl WaylandSurface {
         if !self.pending() {
             return Ok(());
         }
-        ensure!(
-            self.started.elapsed() < Duration::from_secs(3),
-            "Wayland surface color negotiation timed out"
-        );
+        // A compositor can withhold frame callbacks while another window is
+        // fullscreen. Resume from the queued protocol events on the next poll.
         let handle = self.queue.handle();
         if self.phase == Phase::Globals && self.state.registry_done {
             let Some((name, version)) = self.state.global else {

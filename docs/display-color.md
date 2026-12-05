@@ -26,10 +26,10 @@ must be ready before it is applied, and its color-control object is retained for
 the window lifetime. Legacy physical-monitor ICC overrides remain rejected on
 managed compositors to prevent double conversion.
 
-Negotiation dispatches a private pending event queue without blocking the UI.
-The window is retained while guest protocol state exists; the bridge does not
-take over its listener, commit its buffers, destroy its surface or close Winit's
-connection. Failure and timeout paths clean up only owned protocol objects. If
+Negotiation dispatches a private pending event queue on editor updates. If the
+compositor pauses frames while the window is covered, the handshake continues
+when frames resume. Winit retains ownership of the surface and connection.
+The bridge cleans up its own protocol objects when the window closes. If
 the compositor has no color-management global, the existing legacy policy applies.
 
 On macOS, the owned CAMetalLayer tree is explicitly tagged sRGB for automatic
