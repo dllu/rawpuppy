@@ -210,8 +210,8 @@ impl Editor {
                 } else {
                     ui.label(egui::RichText::new("Develop").heading().strong());
                 }
-                if let Some(histogram) = &self.histogram {
-                    histogram.show(ui);
+                if let Some(inspection) = &mut self.inspection {
+                    inspection.scopes.show(ui, &mut self.scope);
                 }
                 if self.image.is_some() {
                     self.navigator_controls(ui);
@@ -531,6 +531,7 @@ impl Editor {
                                 });
                             });
                             Section::Output.show(ui, &previous, |ui, _| {
+                                let previous_space = self.space;
                                 egui::ComboBox::from_label("Export color")
                                     .selected_text(format!("{:?}", self.space))
                                     .show_ui(ui, |ui| {
@@ -548,6 +549,9 @@ impl Editor {
                                             );
                                         }
                                     });
+                                if previous_space != self.space && self.warnings.enabled() {
+                                    self.changed();
+                                }
                                 if ui
                                     .add_enabled(
                                         self.hdr_white_scale.is_none() && !self.dialog_open,

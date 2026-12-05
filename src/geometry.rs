@@ -239,6 +239,16 @@ impl Geometry {
         (1. + self.distortion[0] * r2 + self.distortion[1] * r2 * r2) * (1. + ca) * camera
     }
 
+    /// Input positions for the three channels, including lateral chromatic aberration.
+    pub(crate) fn channel_positions(&self, uv: [f32; 2]) -> Option<[[f32; 2]; 3]> {
+        let green = self.map(uv, 1)?;
+        if self.ca == [0.; 2] && !self.lens.chromatic_aberration {
+            Some([green; 3])
+        } else {
+            Some([self.map(uv, 0)?, green, self.map(uv, 2)?])
+        }
+    }
+
     /// Normalized output sample, normalized oriented input result. No raster intermediates.
     pub fn map(&self, uv: [f32; 2], channel: usize) -> Option<[f32; 2]> {
         let uv = [

@@ -17,6 +17,7 @@ pub(super) enum Work {
         overview: Option<navigator::Overview>,
         profile: Option<display::Icc>,
         hdr: bool,
+        view: ViewOptions,
     },
     Save {
         load_id: u64,
@@ -94,7 +95,8 @@ pub(super) enum Reply {
         region: [f32; 4],
         size: [usize; 2],
         pixels: PreviewPixels,
-        histogram: Histogram,
+        inspection: Box<Inspection>,
+        overlay: Option<egui::ColorImage>,
         overview: Option<Arc<navigator::Thumbnail>>,
         elapsed: f64,
         backend: String,
@@ -303,6 +305,7 @@ pub(super) fn worker_with_progress(
                 overview,
                 profile,
                 hdr,
+                view,
             } => {
                 let start = Instant::now();
                 let mut preview_edits = edits.clone();
@@ -319,9 +322,28 @@ pub(super) fn worker_with_progress(
                         ctx.request_repaint();
                     },
                 )?;
-                let rendered =
-                    renderer.render_region(prepared, &preview_edits, region, size[0], size[1])?;
-                let histogram = Histogram::from_pixels(&rendered.pixels);
+                let geometry = crate::geometry::Geometry::for_image(&prepared, &preview_edits)?;
+                let (region, size) = match view.sampling {
+                    Sampling::Smooth => (region, size),
+                    Sampling::OutputPixels => {
+                        inspection::native_grid(region, [geometry.width, geometry.height])
+                    }
+                    Sampling::CanvasPixels => {
+                        let crop = geometry.crop;
+                        let canvas = crate::geometry::subrect(crop, region);
+                        let meta = &prepared.metadata;
+                        let (canvas, size) =
+                            inspection::native_grid(canvas, [meta.width, meta.height]);
+                        (navigator::relative_region(crop, canvas), size)
+                    }
+                };
+                let rendered = renderer.render_region(
+                    prepared.clone(),
+                    &preview_edits,
+                    region,
+                    size[0],
+                    size[1],
+                )?;
                 let pixels = if hdr {
                     ensure!(
                         profile.is_none(),
@@ -331,6 +353,15 @@ pub(super) fn worker_with_progress(
                 } else {
                     PreviewPixels::Sdr(display_encoder.encode(&rendered, profile.as_ref())?)
                 };
+                let inspection = Box::new(Inspection::new(
+                    &prepared,
+                    &preview_edits.raw,
+                    geometry,
+                    region,
+                    rendered,
+                    view,
+                ));
+                let overlay = inspection.overlay(&prepared);
                 let backend = renderer.label().into();
                 let overview = overview.and_then(|view| {
                     navigator::CachedThumbnail::request(
@@ -350,7 +381,8 @@ pub(super) fn worker_with_progress(
                     region: crate::geometry::subrect(edits.geometry.crop, region),
                     size,
                     pixels,
-                    histogram,
+                    inspection,
+                    overlay,
                     overview,
                     elapsed: start.elapsed().as_secs_f64(),
                     backend,

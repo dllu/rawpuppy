@@ -415,6 +415,7 @@ impl Editor {
                     edits,
                 } if id == self.load_generation => {
                     self.path = Some(path);
+                    self.warnings.sensor &= image.raw_integer;
                     self.image = Some(image);
                     self.edits = edits.clone();
                     self.saved = edits;
@@ -422,7 +423,8 @@ impl Editor {
                     self.autosave = autosave::Autosave::default();
                     self.texture = None;
                     self.hdr_texture = None;
-                    self.histogram = None;
+                    self.inspection = None;
+                    self.warning_texture = None;
                     self.navigator = Default::default();
                     self.actual_pixels_pending = false;
                     self.zoom = 1.;
@@ -458,7 +460,8 @@ impl Editor {
                     region,
                     size,
                     pixels,
-                    histogram,
+                    inspection,
+                    overlay,
                     overview,
                     elapsed,
                     backend,
@@ -485,37 +488,67 @@ impl Editor {
                     }
                     #[cfg(not(target_os = "macos"))]
                     let _ = managed_display;
+                    let sampling = if inspection.options.sampling != Sampling::Smooth {
+                        egui::TextureOptions::NEAREST
+                    } else {
+                        egui::TextureOptions::LINEAR
+                    };
                     match pixels {
                         PreviewPixels::Sdr(rgba) => {
                             let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
                             if let Some(texture) = &mut self.texture {
-                                texture.set(image, egui::TextureOptions::LINEAR);
+                                texture.set(image, sampling);
                             } else {
-                                self.texture = Some(ctx.load_texture(
-                                    "photograph",
-                                    image,
-                                    egui::TextureOptions::LINEAR,
-                                ));
+                                self.texture =
+                                    Some(ctx.load_texture("photograph", image, sampling));
                             }
                             self.hdr_texture = None;
-                            self.texture_region = region;
                         }
                         PreviewPixels::Hdr(hdr) => {
                             let state = self.presentation.as_ref().unwrap();
-                            match display::hdr::Texture::upload(&state.device, &state.queue, &hdr) {
+                            let filter = if inspection.options.sampling != Sampling::Smooth {
+                                eframe::wgpu::FilterMode::Nearest
+                            } else {
+                                eframe::wgpu::FilterMode::Linear
+                            };
+                            match display::hdr::Texture::upload_filtered(
+                                &state.device,
+                                &state.queue,
+                                &hdr,
+                                filter,
+                            ) {
                                 Ok(texture) => {
                                     self.hdr_texture = Some(texture);
                                     self.texture = None;
-                                    self.texture_region = region;
                                 }
                                 Err(error) => {
                                     self.error = Some(error.to_string());
+                                    if id == self.generation {
+                                        self.reconstruction_progress = None;
+                                        self.preview_flight = None;
+                                        self.status = "Could not display preview".into();
+                                    }
+                                    continue;
                                 }
                             }
                         }
                     }
+                    self.texture_region = region;
                     self.displayed_generation = id;
-                    self.histogram = Some(histogram);
+                    self.inspection = Some(inspection);
+                    if let Some(image) = overlay {
+                        if let Some(texture) = &mut self.warning_texture {
+                            texture.set(image, egui::TextureOptions::NEAREST);
+                        } else {
+                            self.warning_texture = Some(ctx.load_texture(
+                                "warnings",
+                                image,
+                                egui::TextureOptions::NEAREST,
+                            ));
+                        }
+                    } else {
+                        self.warning_texture = None;
+                    }
                     self.navigator.update(ctx, overview);
                     self.reconstruction_progress = None;
                     if id == self.generation {

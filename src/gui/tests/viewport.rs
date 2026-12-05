@@ -119,6 +119,34 @@ fn scrolling_scales_pending_previews_uniformly_in_the_same_frame() {
             assert!((ratio.x - app.zoom).abs() < 1e-4);
             assert!((ratio.y - app.zoom).abs() < 1e-4);
         }
+        // Physical magnification controls the filter even on a scaled display.
+        ctx.set_pixels_per_point(2.);
+        frame(&mut app, &ctx, 2., vec![egui::Event::PointerGone]);
+        frame(&mut app, &ctx, 2.5, vec![]);
+        for (i, (factor, expected)) in [
+            (3.99, Sampling::Smooth),
+            (4.01, Sampling::OutputPixels),
+            (3.99, Sampling::Smooth),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.zoom = factor / (app.fit_scale * ctx.pixels_per_point());
+            frame(&mut app, &ctx, 3. + i as f64, vec![]);
+            let latest = receive
+                .try_iter()
+                .filter_map(|w| match w {
+                    Work::Render { view, .. } => Some(view.sampling),
+                    _ => None,
+                })
+                .last();
+            assert_eq!(
+                latest,
+                Some(expected),
+                "requested {factor}×, displayed {}×",
+                app.zoom * app.fit_scale * ctx.pixels_per_point()
+            );
+        }
     }
 }
 
@@ -146,7 +174,8 @@ fn zooming_out_keeps_a_rendered_subregion_at_its_image_position() {
             region: rendered_region,
             size: [16, 16],
             pixels: PreviewPixels::Sdr(vec![255; 16 * 16 * 4]),
-            histogram: Histogram::from_pixels(&[]),
+            inspection: test_inspection([16, 16], rendered_region),
+            overlay: None,
             overview: None,
             elapsed: 0.,
             backend: "fixture".into(),
@@ -169,6 +198,22 @@ fn zooming_out_keeps_a_rendered_subregion_at_its_image_position() {
     assert!((first.pos - (rect.min + rect.size() * 0.25)).length() < 1e-4);
     assert!((last.pos - (rect.min + rect.size() * 0.75)).length() < 1e-4);
     assert!((scale(&mesh).x / 240. - scale(&mesh).y / 160.).abs() < 1e-4);
+    // Until the replacement arrives, the footer samples only the painted rectangle.
+    frame(
+        &mut app,
+        &ctx,
+        0.2,
+        vec![egui::Event::PointerMoved(rect.center())],
+    );
+    assert_eq!(app.readout.as_ref().unwrap().post, [0.5; 3]);
+    let outside_texture = rect.min + rect.size() * 0.1;
+    frame(
+        &mut app,
+        &ctx,
+        0.3,
+        vec![egui::Event::PointerMoved(outside_texture)],
+    );
+    assert!(app.readout.is_none());
 }
 
 #[test]

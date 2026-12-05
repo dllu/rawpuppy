@@ -204,7 +204,10 @@ impl Editor {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.;
                             for (tool, label, hint) in [
-                                (Tool::View, "Pan", "Drag to pan · Esc exits any tool"),
+                                (
+                                    Tool::View, "Pan",
+                                    "Drag to pan · Hover to read linear source RGB and processed linear sRGB · Esc exits any tool",
+                                ),
                                 (Tool::Crop, "Crop", "Resize or move the crop · C"),
                                 (Tool::Straighten, "Straighten", "Draw a level line · S"),
                                 (
@@ -255,6 +258,7 @@ impl Editor {
                         )
                         .response
                         .on_hover_text("Grid visibility and style · G");
+                        self.warning_menu(ui);
                     });
                 });
         });

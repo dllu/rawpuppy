@@ -96,8 +96,11 @@ pointer, drag to pan, press `F` to fit, `1` for actual pixels, and `B` to compar
 The sidebar follows processing order from **Sensor** to **Output & display**.
 Click a module to open or close it. Double-click a slider track or label to reset it. Exports run in the background
 without blocking editing, and slow tasks show live progress bars with cancellation (`Esc`).
-Use the **Navigator** under the histogram to pan or zoom from the whole-image
-preview. Its zoom menu offers **Fit to screen** and **Actual pixels**. Edits save automatically. `Ctrl/Cmd S` flushes immediately. Undo with
+Hover in **Pan** to read source and processed RGB in the bottom bar. Switch the
+sidebar between **Histogram** and **Vectorscope**, or open **Warnings** for
+sensor clipping, output clipping, and export-gamut overlays. Above 400% the
+preview shows individual output pixels as squares. The **Navigator** zoom menu
+includes **800% · Inspect pixels**. Edits save automatically. `Ctrl/Cmd S` flushes immediately. Undo with
 `Ctrl/Cmd Z`. Clone/heal uses Alt-click to choose a source. A custom monitor ICC
 can be selected in the editor or passed with `edit --display-profile monitor.icc`.
 Automatic display selection and platform policies are described in [display color](docs/display-color.md).

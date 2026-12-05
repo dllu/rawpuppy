@@ -465,9 +465,7 @@ fn camera_header_stays_inside_the_sidebar_and_long_names_wrap() {
                 ..Default::default()
             },
             |ui| {
-                app.toolbar(ui);
-                app.controls(ui);
-                app.canvas(ui);
+                app.workspace(ui);
             },
         );
         output.textures_delta.clear();

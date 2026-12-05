@@ -961,6 +961,21 @@ impl SensorImage {
         }))
     }
 
+    /// Sample reconstructed camera RGB at the channel positions from the lens map.
+    pub(crate) fn sample_channels(
+        &self,
+        points: [[f32; 2]; 3],
+        raw: &RawEdits,
+    ) -> Option<[f32; 3]> {
+        let mut rgb = self.sample(points[1], raw)?;
+        for c in [0, 2] {
+            if points[c] != points[1] {
+                rgb[c] = self.sample(points[c], raw)?[c];
+            }
+        }
+        Some(rgb)
+    }
+
     pub fn require_rgb(&self) -> Result<()> {
         if self.cpp != 3 || self.cfa.is_some() {
             bail!("Operation requires a developed RGB image");

@@ -99,8 +99,13 @@ fn hdr_egui_white_and_coverage_match_the_linear_photo_signal() {
             height: 1,
             pixels: vec![[1.; 4], [4., 4., 4., 1.]],
         };
-        let texture =
-            Texture::upload(&device, &queue, &Frame::from_rendered(&photo, 1.).unwrap()).unwrap();
+        let texture = Texture::upload_filtered(
+            &device,
+            &queue,
+            &Frame::from_rendered(&photo, 1.).unwrap(),
+            wgpu::FilterMode::Nearest,
+        )
+        .unwrap();
         texture.set_white_scale(&queue, scale).unwrap();
         let crop = Rendered {
             width: 2,
@@ -257,6 +262,9 @@ fn hdr_egui_white_and_coverage_match_the_linear_photo_signal() {
             "GUI alpha {}",
             pixel(2, 6)
         );
+        // The enlarged native pixels keep their full values on both sides of the edge.
+        assert_eq!(pixel(4, 2), pixel(5, 2));
+        assert_eq!(pixel(6, 2), pixel(7, 2));
         // The cropped callback samples the bottom-right quarter on both axes.
         // At (5, 5) linear filtering gives 10 + 0.875 * 10 + 0.875 * 20.
         assert!((pixel(5, 5) - 36.25 * scale).abs() < 0.06);

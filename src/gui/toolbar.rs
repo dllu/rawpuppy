@@ -2,7 +2,7 @@
 use super::*;
 
 impl Editor {
-    pub(super) fn toolbar(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn workspace(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         egui::Panel::top("toolbar")
             .min_size(52.)
@@ -132,7 +132,7 @@ impl Editor {
                     });
                 });
             });
-        egui::Panel::bottom("status")
+        let mut footer = egui::Panel::bottom("status")
             .exact_size((self.preferences.config.ui.font_size * 0.85 + 14.).max(32.))
             .frame(
                 egui::Frame::new()
@@ -141,44 +141,59 @@ impl Editor {
                     .inner_margin(egui::Margin::symmetric(14, 0)),
             )
             .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    if self.has_visible_activity() {
-                        let fraction = self
-                            .busy_activity
-                            .as_ref()
-                            .map(|t| t.fraction)
-                            .or_else(|| {
-                                self.reconstruction_progress
-                                    .map(crate::corpus::Progress::fraction)
-                            })
-                            .or_else(|| self.export_activity.as_ref().map(|e| e.fraction))
-                            .unwrap_or(None);
-                        let (bar_rect, _) =
-                            ui.allocate_exact_size(Vec2::new(72., 6.), egui::Sense::hover());
-                        activity::progress_bar(ui, bar_rect, fraction, 3.);
-                        ui.add_space(6.);
-                    }
-                    let status_text = if self.busy.is_none()
-                        && self.texture.is_none()
-                        && self.hdr_texture.is_none()
-                        && self.preview_flight.is_some()
-                    {
-                        "Rendering preview…"
-                    } else {
-                        self.status.as_str()
-                    };
-                    let status_color = if self.has_visible_activity() {
-                        Color32::from_rgb(215, 220, 226)
-                    } else {
-                        Color32::GRAY
-                    };
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(status_text).small().color(status_color),
-                        )
+                ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()))
+            })
+            .inner;
+        self.controls(ui);
+        self.canvas(ui);
+        self.status_bar(&mut footer);
+    }
+
+    fn status_bar(&self, ui: &mut egui::Ui) {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(readout) = &self.readout {
+                let triplet = |[r, g, b]: [f32; 3]| format!("{r:.3} {g:.3} {b:.3}");
+                let raw = readout.raw.map(triplet).unwrap_or_else(|| "—".into());
+                let post = triplet(readout.post);
+                let values = format!("Raw RGB  {raw}     Post RGB  {post}");
+                ui.label(egui::RichText::new(values).monospace().small());
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if self.has_visible_activity() {
+                    let fraction = self
+                        .busy_activity
+                        .as_ref()
+                        .map(|t| t.fraction)
+                        .or_else(|| {
+                            self.reconstruction_progress
+                                .map(crate::corpus::Progress::fraction)
+                        })
+                        .or_else(|| self.export_activity.as_ref().map(|e| e.fraction))
+                        .unwrap_or(None);
+                    let (bar_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(72., 6.), egui::Sense::hover());
+                    activity::progress_bar(ui, bar_rect, fraction, 3.);
+                    ui.add_space(6.);
+                }
+                let status_text = if self.busy.is_none()
+                    && self.texture.is_none()
+                    && self.hdr_texture.is_none()
+                    && self.preview_flight.is_some()
+                {
+                    "Rendering preview…"
+                } else {
+                    self.status.as_str()
+                };
+                let status_color = if self.has_visible_activity() {
+                    Color32::from_rgb(215, 220, 226)
+                } else {
+                    Color32::GRAY
+                };
+                ui.add(
+                    egui::Label::new(egui::RichText::new(status_text).small().color(status_color))
                         .truncate(),
-                    );
-                });
+                );
             });
+        });
     }
 }

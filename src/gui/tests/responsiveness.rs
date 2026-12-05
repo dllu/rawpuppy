@@ -39,7 +39,8 @@ fn preview_reply(id: u64, value: u8) -> Reply {
         region: [0., 0., 1., 1.],
         size: [2, 2],
         pixels: PreviewPixels::Sdr(vec![value; 16]),
-        histogram: Histogram::from_pixels(&[]),
+        inspection: test_inspection([2, 2], crate::geometry::FULL_FRAME),
+        overlay: None,
         overview: None,
         elapsed: 0.01,
         backend: "test".into(),
@@ -200,9 +201,7 @@ fn background_export_does_not_block_editing_or_previews_and_reports_progress() {
             ..Default::default()
         },
         |ui| {
-            app.toolbar(ui);
-            app.controls(ui);
-            app.canvas(ui);
+            app.workspace(ui);
         },
     );
     out.textures_delta.clear();
@@ -395,9 +394,7 @@ fn activity_overlays_render_cleanly_in_every_slow_processing_state() {
                 ..Default::default()
             },
             |ui| {
-                app.toolbar(ui);
-                app.controls(ui);
-                app.canvas(ui);
+                app.workspace(ui);
             },
         );
         out.textures_delta.clear();

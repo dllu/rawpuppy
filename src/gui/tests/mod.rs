@@ -33,3 +33,22 @@ fn key(key: egui::Key) -> egui::Event {
         modifiers: egui::Modifiers::NONE,
     }
 }
+
+fn test_inspection(size: [usize; 2], region: [f32; 4]) -> Box<Inspection> {
+    let edits = Edits::default();
+    let n = size[0] * size[1];
+    let source = Arc::new(SensorImage::from_rgb(size[0], size[1], vec![0.5; 3 * n]).unwrap());
+    let geometry = crate::geometry::Geometry::for_image(&source, &edits).unwrap();
+    Box::new(Inspection::new(
+        &source,
+        &edits.raw,
+        geometry,
+        region,
+        crate::pipeline::Rendered {
+            width: size[0],
+            height: size[1],
+            pixels: vec![[0.5; 4]; n],
+        },
+        ViewOptions::default(),
+    ))
+}

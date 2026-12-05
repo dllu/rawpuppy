@@ -88,6 +88,7 @@ impl Editor {
     }
 
     pub(super) fn canvas(&mut self, ui: &mut egui::Ui) {
+        self.readout = None;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -251,6 +252,23 @@ impl Editor {
                     }
                     if let (Some(texture), Some(state)) = (&self.hdr_texture, &self.presentation) {
                         painter.add(texture.callback_with_uv(&state.device, photo_rect, uv));
+                    }
+                    if let Some(inspection) = &self.inspection {
+                        if let Some(texture) = &self.warning_texture
+                            && inspection.options.warnings == self.warnings
+                            && inspection.options.space == self.space
+                        {
+                            painter.image(texture.id(), photo_rect, uv, Color32::WHITE);
+                        }
+                        if self.tool == Tool::View
+                            && !matches!(self.busy, Some(Busy::Load(_)))
+                            && let Some(pos) =
+                                response.hover_pos().filter(|p| photo_rect.contains(*p))
+                        {
+                            self.readout = inspection.readout(
+                                uv.min + (pos - photo_rect.min) / photo_rect.size() * uv.size(),
+                            );
+                        }
                     }
                 }
                 self.framing_overlay(ui, &response, rect, canvas_region);
@@ -418,7 +436,8 @@ impl Editor {
                         !refining_now && (pointer_down || (now - self.last_interaction) < 0.14);
                     let max_dim = self.preview_size[0].max(self.preview_size[1]);
                     const DRAFT_EDGE: usize = 768;
-                    let use_draft = interacting && max_dim > DRAFT_EDGE;
+                    let native_pixels = fit * self.zoom * scale > 4.;
+                    let use_draft = !native_pixels && interacting && max_dim > DRAFT_EDGE;
                     let request_size = if use_draft {
                         let scale_down = DRAFT_EDGE as f32 / max_dim as f32;
                         [
@@ -487,6 +506,17 @@ impl Editor {
                             .then(|| navigator::Overview::new(crop, [w, h])),
                         profile: self.display_resolved.icc.clone(),
                         hdr: self.hdr_white_scale.is_some(),
+                        view: ViewOptions {
+                            sampling: if !native_pixels {
+                                Sampling::Smooth
+                            } else if self.tool.full_canvas() {
+                                Sampling::CanvasPixels
+                            } else {
+                                Sampling::OutputPixels
+                            },
+                            warnings: self.warnings,
+                            space: self.space,
+                        },
                     });
                     self.preview_pending = false;
                 }

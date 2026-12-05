@@ -36,10 +36,11 @@ mod detail;
 mod display_state;
 mod document;
 mod framing;
-mod histogram;
 mod history;
+mod inspection;
 mod navigator;
 mod preferences;
+mod scopes;
 mod sliders;
 #[cfg(test)]
 mod tests;
@@ -55,8 +56,9 @@ use worker::worker;
 use worker::{Busy, ErrorScope, PreviewPixels, Reply, Work, export_worker, worker_with_progress};
 #[cfg(debug_assertions)]
 mod probe;
-use histogram::Histogram;
 use history::History;
+use inspection::{Inspection, Sampling, ViewOptions, Warnings};
+use scopes::{Scope, Scopes};
 
 enum Pending {
     Close,
@@ -133,7 +135,11 @@ struct Editor {
     presentation: Option<eframe::egui_wgpu::RenderState>,
     hdr_requested: bool,
     hdr_white_scale: Option<f32>,
-    histogram: Option<Histogram>,
+    inspection: Option<Box<Inspection>>,
+    scope: Scope,
+    warnings: Warnings,
+    warning_texture: Option<egui::TextureHandle>,
+    readout: Option<inspection::Readout>,
     generation: u64,
     min_preview_generation: u64,
     displayed_generation: u64,
@@ -328,7 +334,11 @@ impl Editor {
                             == eframe::wgpu::SurfaceColorSpace::ExtendedSrgbLinear
                 })
                 .map(|_| 1.),
-            histogram: None,
+            inspection: None,
+            scope: Scope::default(),
+            warnings: Warnings::default(),
+            warning_texture: None,
+            readout: None,
             generation: 0,
             min_preview_generation: 0,
             displayed_generation: 0,
@@ -460,9 +470,7 @@ impl eframe::App for Editor {
             self.close_after_save = true;
             self.save();
         }
-        self.toolbar(ui);
-        self.controls(ui);
-        self.canvas(ui);
+        self.workspace(ui);
         self.preferences_window(&ctx);
         self.edit_clipboard_picker(&ctx);
         self.autosave_tick(&ctx);

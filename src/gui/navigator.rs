@@ -159,6 +159,15 @@ impl Editor {
                             self.actual_pixels();
                             ui.close();
                         }
+                        if ui
+                            .selectable_label((percent - 800.).abs() < 0.5, "800% · Inspect pixels")
+                            .clicked()
+                        {
+                            self.zoom =
+                                (8. / (self.fit_scale * ui.ctx().pixels_per_point())).max(1.);
+                            self.changed();
+                            ui.close();
+                        }
                     })
                     .response
                     .on_hover_text("Zoom · F to fit · 1 for actual pixels");

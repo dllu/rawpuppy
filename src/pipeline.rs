@@ -157,20 +157,12 @@ impl<'a> Pipeline<'a> {
     }
 
     pub(crate) fn sample_scene(&self, uv: [f32; 2]) -> Option<SceneSample> {
-        let p = self.geometry.map(uv, 1)?;
-        let mut rgb = self.source.sample(p, &self.edits.raw)?;
+        let positions = self.geometry.channel_positions(uv)?;
+        let p = positions[1];
+        let mut rgb = self.source.sample_channels(positions, &self.edits.raw)?;
         let recovering = self.edits.raw.recover_highlights && self.source.raw_integer;
-        let mut positions = [p; 3];
         let displaced_channels =
             self.geometry.ca != [0.; 2] || self.geometry.lens.chromatic_aberration;
-        if displaced_channels {
-            for channel in [0, 2] {
-                let p = self.geometry.map(uv, channel)?;
-                let sample = self.source.sample(p, &self.edits.raw)?;
-                rgb[channel] = sample[channel];
-                positions[channel] = p;
-            }
-        }
         let camera = rgb;
         if recovering && rgb.iter().any(|v| *v >= crate::highlights::MASK_THRESHOLD) {
             let clipping = std::array::from_fn(|c| {

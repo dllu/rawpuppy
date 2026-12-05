@@ -92,6 +92,7 @@ fn malformed_raw_does_not_stop_the_editor_worker() {
         overview: None,
         profile: None,
         hdr: false,
+        view: ViewOptions::default(),
     })
     .unwrap();
     let Reply::Preview {
@@ -606,6 +607,7 @@ fn failed_old_preview_is_scoped_and_the_worker_still_renders_the_new_request() {
         overview: None,
         profile: None,
         hdr: false,
+        view: ViewOptions::default(),
     })
     .unwrap();
     let Reply::Error { scope, .. } = receive
@@ -629,6 +631,7 @@ fn failed_old_preview_is_scoped_and_the_worker_still_renders_the_new_request() {
         overview: None,
         profile: None,
         hdr: false,
+        view: ViewOptions::default(),
     })
     .unwrap();
     let Reply::Preview {
@@ -712,6 +715,7 @@ fn navigator_thumbnail_is_reused_for_viewport_motion_and_refreshed_for_edits() {
             overview: Some(navigator::Overview::new([-0.1, -0.1, 1.2, 1.2], [4., 3.])),
             profile: None,
             hdr: false,
+            view: ViewOptions::default(),
         })
         .unwrap();
         let Reply::Preview {
@@ -730,6 +734,60 @@ fn navigator_thumbnail_is_reused_for_viewport_motion_and_refreshed_for_edits() {
     assert!(Arc::ptr_eq(&full, &zoomed));
     let adjusted = thumbnail(3, 1., [0.2, 0.3, 0.4, 0.5]);
     assert!(!Arc::ptr_eq(&full, &adjusted));
+    drop(send);
+    worker.join().unwrap();
+}
+
+#[test]
+fn pixel_inspection_renders_stable_native_pixels_through_a_crop_and_pan() {
+    let (send, requests) = mpsc::channel();
+    let (responses, receive) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        super::worker(requests, responses, egui::Context::default(), Backend::Cpu)
+    });
+    let mut edits = Edits::default();
+    edits.geometry.crop = [0.25, 0., 0.5, 1.];
+    edits.tone.mapper = ToneMapper::Linear;
+    edits.scene.exposure = 1.;
+    let rgb = (0..16).flat_map(|x| [x as f32 / 16.; 3]).collect();
+    let source = Arc::new(SensorImage::from_rgb(16, 1, rgb).unwrap());
+    for (id, start) in [0.27, 0.30].into_iter().enumerate() {
+        send.send(Work::Render {
+            id: id as u64,
+            image: source.clone(),
+            edits: edits.clone(),
+            region: [start, 0., 0.18, 1.],
+            size: [480, 120],
+            overview: None,
+            profile: None,
+            hdr: false,
+            view: ViewOptions {
+                sampling: Sampling::OutputPixels,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+        let Reply::Preview {
+            size,
+            region,
+            inspection,
+            ..
+        } = receive
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap()
+        else {
+            panic!("Expected native preview");
+        };
+        assert_eq!(size, [2, 1]);
+        assert_eq!(region, [6. / 16., 0., 2. / 16., 1.]);
+        for (u, x) in [(0.01, 6), (0.49, 6), (0.51, 7), (0.99, 7)] {
+            let values = inspection.readout(egui::pos2(u, 0.5)).unwrap();
+            assert_eq!(values.raw.unwrap(), [x as f32 / 16.; 3]);
+            for channel in values.post {
+                assert!((channel - 2. * x as f32 / 16.).abs() < 1e-5);
+            }
+        }
+    }
     drop(send);
     worker.join().unwrap();
 }

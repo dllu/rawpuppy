@@ -105,6 +105,16 @@ pub struct Texture {
 }
 impl Texture {
     pub fn upload(device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame) -> Result<Arc<Self>> {
+        Self::upload_filtered(device, queue, frame, wgpu::FilterMode::Linear)
+    }
+
+    /// Select how preview texels are magnified on the HDR surface.
+    pub fn upload_filtered(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &Frame,
+        magnification: wgpu::FilterMode,
+    ) -> Result<Arc<Self>> {
         let limit = device.limits().max_texture_dimension_2d;
         ensure!(
             frame.width <= limit && frame.height <= limit,
@@ -171,7 +181,7 @@ impl Texture {
             ],
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear,
+            mag_filter: magnification,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
