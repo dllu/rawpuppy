@@ -901,31 +901,6 @@ impl SensorImage {
         })
     }
 
-    pub fn hot_raw(&self, x: isize, y: isize, enabled: bool) -> f32 {
-        let center = self.raw_at(x, y, 0);
-        if !enabled || center <= 0.02 {
-            return center;
-        }
-        let Some(cfa) = &self.cfa else {
-            return center;
-        };
-        debug_assert_eq!((cfa.width, cfa.height), (2, 2));
-        let count = 4;
-        let mut neighbors = [
-            self.raw_at(x - 2, y, 0),
-            self.raw_at(x + 2, y, 0),
-            self.raw_at(x, y - 2, 0),
-            self.raw_at(x, y + 2, 0),
-        ];
-        neighbors[..count].sort_by(f32::total_cmp);
-        let median = (neighbors[(count - 1) / 2] + neighbors[count / 2]) * 0.5;
-        if center > median.max(0.) * 4. + 0.02 {
-            median
-        } else {
-            center
-        }
-    }
-
     /// Bilinear interpolation on the same sensor grid as the central (green) image sample.
     pub(crate) fn luma_residual(&self, uv: [f32; 2], offset: usize) -> f32 {
         let [x, y] = self.sensor_position(uv).expect("valid camera sample");

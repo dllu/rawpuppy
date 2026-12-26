@@ -77,7 +77,7 @@ impl BayerLuma<'_> {
             for (pixel, &sx) in row.iter_mut().zip(&xs) {
                 let c = self.phase[sy & 1][sx & 1];
                 let value = if self.hot {
-                    source.hot_raw(sx as isize, sy as isize, true)
+                    source.corrected_bayer(sx, sy)
                 } else {
                     source.data[sy * source.metadata.sensor_width + sx]
                 };
@@ -281,6 +281,8 @@ mod tests {
         raw.cpp = 1;
         let i = 8 * 17 + 8;
         raw.data[i] = 1.;
+        raw.data[i - 2] = 0.21;
+        raw.data[i + 2] = 0.21;
         let mut unfiltered = clean.clone();
         prepare(&raw, &mut clean, true).unwrap();
         prepare(&raw, &mut unfiltered, false).unwrap();

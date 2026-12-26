@@ -15,6 +15,7 @@ pub mod geometry;
 pub mod gpu;
 pub mod gui;
 pub mod highlights;
+mod hot_pixels;
 pub mod input;
 pub mod lens;
 pub mod metadata;

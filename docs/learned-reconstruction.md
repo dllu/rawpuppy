@@ -50,6 +50,10 @@ If an actual photo produces invalid pixels, Rawpuppy retries the same preset. Te
 
 The installer prints the backend for each preset. A cache miss also reports the preset and backend in the CLI. The Rust `--backend` option controls the downstream photo compositor.
 
+## Hot pixels
+
+Enable **Sensor → Correct hot pixels** to remove isolated bright specks and short clusters before demosaicing. Rawpuppy checks the capture ISO, local texture and nearby colors to distinguish defects from real highlights. The filter uses only the open photo. All three presets, Original luma and highlight recovery share the same repaired samples. For scenes with tiny unresolved lights, compare with correction off at high magnification. [Method and measurements](2026-12-26-bayer-hot-pixels.md)
+
 ## Original luma
 
 Use **Sensor → Original luma** to bring back fine detail and grain from the Bayer samples. At **0%** (the default), Rawpuppy uses the AI reconstruction and skips the classical demosaic. At **100%**, it applies the full difference between the undenoised and AI luminance. Intermediate values mix linearly before tone mapping. The AI reconstruction supplies the color at every setting.

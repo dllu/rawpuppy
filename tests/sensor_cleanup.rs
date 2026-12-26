@@ -15,6 +15,69 @@ fn sensor(pattern: &str, width: usize, height: usize, rgb: [f32; 3]) -> SensorIm
     image.cfa = Some(cfa);
     image
 }
+
+#[test]
+fn hot_pixels_in_shadows_and_short_clusters_are_repaired_in_their_own_phase() {
+    for pattern in ["RGGB", "BGGR", "GRBG", "GBRG"] {
+        let mut raw = sensor(pattern, 33, 21, [0.011, 0.033, 0.023]);
+        raw.metadata.iso = Some(640);
+        let clean = raw.data.clone();
+        // Both sub-2% shadow spikes and midtone spikes below the old 4x cutoff.
+        for (x, y) in [(6, 6), (13, 6), (6, 13), (13, 13)] {
+            let i = y * 33 + x;
+            raw.data[i] += 0.8 * clean[i];
+        }
+        // One bright site flanked by two weaker ones on the same CFA row.
+        for (x, value) in [(19, 0.356), (21, 0.531), (23, 0.356)] {
+            raw.data[13 * 33 + x] = value;
+        }
+        // Adjacent isolated peaks can span two different colors.
+        raw.data[6 * 33 + 23] = 0.382;
+        raw.data[6 * 33 + 24] = 0.417;
+        for (i, &expected) in clean.iter().enumerate() {
+            let (x, y) = ((i % 33) as isize, (i / 33) as isize);
+            assert_eq!(raw.hot_raw(x, y, true), expected, "{pattern} ({x}, {y})");
+            assert_eq!(raw.hot_raw(x, y, false), raw.data[i]);
+        }
+    }
+}
+
+#[test]
+fn cleanup_preserves_noise_lines_and_supported_highlights() {
+    let mut raw = sensor("RGGB", 31, 31, [0.08, 0.12, 0.20]);
+    raw.metadata.iso = Some(6400);
+    raw.data[6 * 31 + 6] = 0.11;
+    assert_eq!(raw.hot_raw(6, 6, true), 0.11);
+    raw.metadata.iso = Some(640);
+    assert_eq!(raw.hot_raw(6, 6, true), 0.08);
+
+    // A narrow diagonal and a point highlight supported by adjacent greens.
+    for i in (0..31).step_by(2) {
+        raw.data[i * 31 + i] = 0.9;
+    }
+    assert_eq!(raw.hot_raw(14, 14, true), 0.9);
+    raw.data[6 * 31 + 22] = 1.;
+    for x in [21, 23] {
+        raw.data[6 * 31 + x] = 0.55;
+    }
+    assert_eq!(raw.hot_raw(22, 6, true), 1.);
+    assert_eq!(raw.hot_raw(21, 6, true), 0.55);
+    assert_eq!(raw.hot_raw(23, 6, true), 0.55);
+}
+
+#[test]
+fn cleanup_ignores_masked_margins_and_keeps_signed_neighbors() {
+    let mut raw = sensor("GRBG", 17, 19, [1.; 3]);
+    raw.origin = [3, 3];
+    raw.active = [11, 13];
+    for y in 3..16 {
+        raw.data[y * 17 + 3..y * 17 + 14].fill(-0.0002);
+    }
+    raw.data[3 * 17 + 3] = 0.009;
+    assert_eq!(raw.hot_raw(3, 3, true), -0.0002);
+    assert_eq!(raw.hot_raw(2, 2, true), 1.);
+}
+
 #[test]
 fn malformed_and_non_bayer_sensors_are_rejected_before_inference() {
     let mut source = sensor("RGGB", 13, 15, [0.1; 3]);
@@ -154,6 +217,8 @@ fn joint_model_tracks_phase_clipping_hot_pixels_and_iso() {
         source.active = [31, 33];
         let pristine = rawpuppy::corpus::reconstruct(&source, false, 100).unwrap();
         source.data[16 * 35 + 16] = 1.;
+        source.data[16 * 35 + 14] += 0.05;
+        source.data[16 * 35 + 18] += 0.05;
         let fixed = rawpuppy::corpus::reconstruct(&source, true, 100).unwrap();
         assert_eq!(pristine.data, fixed.data);
         let noisy = rawpuppy::corpus::reconstruct(&source, false, 6400).unwrap();

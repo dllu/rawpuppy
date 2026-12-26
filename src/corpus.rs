@@ -2,6 +2,7 @@
 use crate::edits::ReconstructionPreset;
 use crate::input::{BAYER_RECONSTRUCTION_VERSION, SensorImage, pixel_count};
 use anyhow::{Context, Result, bail, ensure};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -267,15 +268,40 @@ fn worker(root: &Path) -> Result<BufReader<TcpStream>> {
     connection(&endpoint)
 }
 
+fn write_bayer(path: &Path, source: &SensorImage, hot: bool) -> Result<()> {
+    if !hot {
+        fs::write(path, bytemuck::cast_slice(&source.data))?;
+        return Ok(());
+    }
+    // Stage corrected input in bounded strips. Read neighbors across strip
+    // boundaries from the original, just as Original Luma and clipping do.
+    let mut file = File::create(path)?;
+    let w = source.metadata.sensor_width;
+    let rows = (4 * 1024 * 1024 / w).clamp(1, source.metadata.sensor_height);
+    let mut strip = vec![0.; w * rows];
+    for top in (0..source.metadata.sensor_height).step_by(rows) {
+        let count = rows.min(source.metadata.sensor_height - top);
+        let strip = &mut strip[..count * w];
+        strip.par_chunks_mut(w).enumerate().for_each(|(dy, row)| {
+            for (x, value) in row.iter_mut().enumerate() {
+                *value = source.corrected_bayer(x, top + dy);
+            }
+        });
+        file.write_all(bytemuck::cast_slice(strip))?;
+    }
+    Ok(())
+}
+
 fn infer(
     root: &Path,
     job: &Path,
     parameters: &Parameters<'_>,
-    bayer: &[f32],
+    source: &SensorImage,
+    hot: bool,
     deferred_input: bool,
     progress: &mut impl FnMut(Progress),
 ) -> Result<(BufReader<TcpStream>, Option<&'static str>)> {
-    let write_input = || fs::write(job.join("bayer"), bytemuck::cast_slice(bayer));
+    let write_input = || write_bayer(&job.join("bayer"), source, hot);
     if !deferred_input {
         write_input()?;
     }
@@ -522,7 +548,9 @@ pub(crate) fn reconstruct_with_progress(
         active: source.active,
         colors: std::array::from_fn(|i| cfa.color_at(i / 2, i % 2)),
         iso,
-        hot,
+        // Installed workers understand the legacy filter. Never apply it again
+        // to the already corrected Bayer input.
+        hot: false,
         integer: source.raw_integer,
         wb: source.metadata.as_shot,
         matrix: source.metadata.camera_to_working,
@@ -551,8 +579,12 @@ pub(crate) fn reconstruct_with_progress(
     let mut hash = blake3::Hasher::new();
     hash.update(RELEASE.as_bytes())
         .update(&profile)
-        .update(&serde_json::to_vec(&params)?)
-        .update_rayon(bytemuck::cast_slice(&source.data));
+        .update(&serde_json::to_vec(&params)?);
+    if hot {
+        hash.update(b"bayer-hot-pixel-repair-v2")
+            .update(&source.metadata.iso.unwrap_or(100).to_le_bytes());
+    }
+    hash.update_rayon(bytemuck::cast_slice(&source.data));
     let key = hash.finalize().to_hex();
     let entry = root.join(format!("{key}.rgb"));
     let load = || {
@@ -578,7 +610,8 @@ pub(crate) fn reconstruct_with_progress(
                     &root,
                     job,
                     &params,
-                    &source.data,
+                    source,
+                    hot,
                     manifest["deferred_input"] == true,
                     &mut progress,
                 )?;
