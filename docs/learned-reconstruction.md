@@ -80,6 +80,8 @@ wait
 
 Before admitting a GB10 photo, the worker checks available unified memory, Linux cgroup limits, sensor dimensions and outstanding requests. It budgets for the editor to read back the RGB and targets 8 GiB of system headroom. Under pressure it reduces concurrency, releases idle models if needed and reports the memory required if a single photo still cannot fit. A recoverable allocation failure gets one retry on its own. [GB10 throughput measurements](2026-11-30-parallel-reconstruction.md)
 
+On the GB10, five minutes without inference progress triggers a Python stack dump in `stalls.log` beside `worker.log`. Only the stalled child exits. The service can retry once from the staged input if the editor is still connected. Staging and readback each have a separate five-minute timeout. [Stall investigation and recovery tests](2026-12-27-reconstruction-stalls.md)
+
 A cache hit loads camera RGB directly in Rust, even when the worker has exited. Concurrent requests for the same uncached result share the first reconstruction.
 
 The cache lives under `rawpuppy/corpus` in the platform cache directory. An absolute `XDG_CACHE_HOME` overrides the default. Defaults are `~/.cache` on Linux, `~/Library/Caches` on macOS and `%LOCALAPPDATA%` on Windows. Rawpuppy removes temporary sensor and RGB files after successful and failed reconstructions. Opening a Bayer photo also reclaims abandoned job data. The versioned subdirectory holds the device profiles, reusable plans, `worker.log` and completed `*.rgb` results.

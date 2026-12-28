@@ -90,7 +90,7 @@ def main(root, local_weights=None, *, cpu_only=False):
     with tempfile.NamedTemporaryFile(dir=runtime, delete=False) as manifest:
         manifest.write(
             json.dumps(
-                {"presets": profiles, "deferred_input": True, "worker_protocol": 3},
+                {"presets": profiles, "deferred_input": True, "worker_protocol": 4},
                 sort_keys=True,
             ).encode()
         )

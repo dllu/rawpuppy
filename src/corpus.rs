@@ -111,9 +111,17 @@ fn current_profile(profile: &Path) -> Result<Option<Vec<u8>>> {
         Err(e) => return Err(e.into()),
     };
     let manifest: serde_json::Value = serde_json::from_slice(&bytes)?;
+    // Only the GB10 TensorRT service uses the concurrent inference pool.
+    // Upgrade it for stall recovery without re-priming other installations.
+    let quality = &manifest["presets"]["quality"];
+    let required = if quality["device"] == "NVIDIA GB10" && quality["backend"] == "TensorRT" {
+        4
+    } else {
+        3
+    };
     Ok(manifest["worker_protocol"]
         .as_u64()
-        .filter(|v| *v >= 3)
+        .filter(|v| *v >= required)
         .map(|_| bytes))
 }
 
@@ -725,6 +733,18 @@ mod tests {
             current_profile(&path).unwrap().as_deref(),
             Some(modern.as_slice())
         );
+        for (protocol, backend, current) in [
+            (3, "TensorRT", false),
+            (3, "cuda", true),
+            (4, "TensorRT", true),
+        ] {
+            let manifest = serde_json::json!({
+                "worker_protocol": protocol,
+                "presets": {"quality": {"device": "NVIDIA GB10", "backend": backend}}
+            });
+            fs::write(&path, manifest.to_string()).unwrap();
+            assert_eq!(current_profile(&path).unwrap().is_some(), current);
+        }
     }
 
     #[test]

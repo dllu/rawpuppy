@@ -1,7 +1,9 @@
 """Admission budget for concurrent TensorRT reconstructions on the unified-memory GB10."""
 
+import faulthandler
 import multiprocessing
 import threading
+import time
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager
@@ -10,6 +12,7 @@ from pathlib import Path
 GIB = 1024**3
 HEADROOM = 8 * GIB
 MODEL_WORKSPACE = 5 * GIB
+STALL_SECONDS = 300
 
 
 def available_bytes():
@@ -51,6 +54,28 @@ def working_bytes(spec, tile):
     return MODEL_WORKSPACE + 32 * width * height + 32 * padded
 
 
+def _guarded_photo(function, directory, request, installed, conn, timeout):
+    # Only run in a dedicated one-photo child. The native watchdog can dump
+    # the stack and exit even if a library call never releases the GIL.
+    # Keep the trace across service restarts, which truncate worker.log.
+    with (directory.parent / "stalls.log").open("ab") as log:
+        next_refresh = 0
+
+        def heartbeat(*, force=False):
+            nonlocal next_refresh
+            now = time.monotonic()
+            if force or now >= next_refresh:
+                faulthandler.dump_traceback_later(timeout, file=log, exit=True)
+                # Rearming starts a thread. Avoid doing it for every batch.
+                next_refresh = now + min(5, timeout / 10)
+
+        heartbeat(force=True)
+        try:
+            return function(directory, request, installed, conn, heartbeat)
+        finally:
+            faulthandler.cancel_dump_traceback_later()
+
+
 class InferenceProcess:
     def __init__(self):
         self.pool = None
@@ -67,7 +92,13 @@ class InferenceProcess:
         self.warm_bytes = 0
         try:
             held = self.pool.submit(
-                function, directory, request, installed, conn
+                _guarded_photo,
+                function,
+                directory,
+                request,
+                installed,
+                conn,
+                STALL_SECONDS,
             ).result()
         except (BrokenProcessPool, MemoryError):
             self.close()

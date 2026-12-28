@@ -4,17 +4,19 @@ import hmac
 import json
 import os
 import secrets
+import select
 import socket
 import sys
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from contextlib import ExitStack, nullcontext
 from functools import partial
 from pathlib import Path
 
 from . import RECONSTRUCTION_VERSION
-from .admission import PhotoBudget, working_bytes
+from .admission import STALL_SECONDS, PhotoBudget, working_bytes
 
 
 class NonfiniteOutput(ValueError):
@@ -29,7 +31,7 @@ def reflect(indices, length):
     return np.minimum(position, period - position)
 
 
-def develop(engine, directory, spec, progress):
+def develop(engine, directory, spec, progress, heartbeat=None):
     import numpy as np
 
     w, h = spec["sensor"]
@@ -87,6 +89,8 @@ def develop(engine, directory, spec, progress):
     with (directory / "rgb").open("wb") as output:
         xs = left + reflect(np.arange(w) - left, width)
         for start in range(0, h, 128):
+            if heartbeat:
+                heartbeat()
             ys = reflect(np.arange(start, min(start + 128, h)) - top, height)
             # Advanced indexing interleaves the planar prediction in bounded strips.
             strip = np.empty((len(ys), w, 3), dtype=np.float32)
@@ -129,6 +133,8 @@ def develop(engine, directory, spec, progress):
                         mode="edge",
                     )
             for first in range(0, h, 128):
+                if heartbeat:
+                    heartbeat()
                 yy = top + reflect(np.arange(first, min(h, first + 128)) - top, height)
                 if field is not None:
                     flags = rectified_flags(
@@ -154,7 +160,7 @@ def develop(engine, directory, spec, progress):
 _engine = None
 
 
-def reconstruct_photo(directory, request, installed, conn):
+def reconstruct_photo(directory, request, installed, conn, heartbeat=None):
     global _engine
     import torch
 
@@ -196,6 +202,9 @@ def reconstruct_photo(directory, request, installed, conn):
             _engine = engine
 
         def progress(done, total):
+            if heartbeat:
+                # There is still a final transfer, blend and smooth-field fit.
+                heartbeat(force=done == total)
             conn.sendall(json.dumps({"tiles": [done, total]}).encode() + b"\n")
 
         with (
@@ -203,7 +212,7 @@ def reconstruct_photo(directory, request, installed, conn):
             if installed.get("reference_cpu")
             else nullcontext()
         ):
-            develop(_engine, directory, request, progress)
+            develop(_engine, directory, request, progress, heartbeat)
         return torch.cuda.memory_reserved() if _engine.trt else 0
     except torch.OutOfMemoryError as exc:
         # A plain exception crosses the process boundary without importing Torch
@@ -269,20 +278,32 @@ def serve_photo(conn, request, root, profiles, budget):
         )
 
     size = working_bytes(request, installed["tile"]) if budget else 0
+    exclusive = False
     for retry in (False, True):
         with (
-            budget.reserve(size, preset=preset, exclusive=retry)
+            budget.reserve(size, preset=preset, exclusive=exclusive)
             if budget
             else nullcontext()
         ) as process:
+            # A queued editor may have gone away during admission or while
+            # its child was stuck. Never retry an abandoned photo.
+            if (
+                budget
+                and select.select([conn], [], [], 0)[0]
+                and not conn.recv(1, socket.MSG_PEEK)
+            ):
+                return
             if not retry and request.get("deferred_input"):
                 conn.sendall(b'{"stage_input":true}\n')
+                if budget:
+                    conn.settimeout(STALL_SECONDS)
                 with conn.makefile("rb") as reader:
                     staged = reader.readline(16)
                     if not staged:
                         return
                     if staged != b"staged\n":
                         raise ValueError("Bayer input was not staged")
+                conn.settimeout(None)
             run = (
                 partial(process.run, reconstruct_photo)
                 if process
@@ -292,11 +313,23 @@ def serve_photo(conn, request, root, profiles, budget):
                 backend, recovered = run_with_recovery(
                     run, directory, request, installed, conn
                 )
+            except BrokenProcessPool as exc:
+                # The watchdog exits just the affected child. Its pool is
+                # already retired. Reuse the staged Bayer with a new admission.
+                message = (
+                    f"Inference child stopped for {directory.name} ({preset}). "
+                    f"Check {root / 'stalls.log'} for a timeout trace."
+                )
+                if retry:
+                    raise RuntimeError(message) from exc
+                print(message, file=sys.stderr, flush=True)
+                continue
             except MemoryError:
                 if not budget or retry:
                     raise
                 # External GPU allocations can race the preflight check.
                 # Retry once after draining peers and releasing idle models.
+                exclusive = True
                 continue
             reply = {
                 "backend": backend,
@@ -308,7 +341,15 @@ def serve_photo(conn, request, root, profiles, budget):
             if budget and request.get("deferred_input"):
                 # The editor holds the socket through RGB readback. Client
                 # exit releases the slot too.
-                conn.recv(1)
+                conn.settimeout(STALL_SECONDS)
+                try:
+                    conn.recv(1)
+                except TimeoutError:
+                    print(
+                        f"Readback timed out for {directory.name}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
         return
 
 
