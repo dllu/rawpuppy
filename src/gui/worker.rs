@@ -754,7 +754,7 @@ pub(super) fn export_worker(
         let destination = format!("Exporting {}", path.display());
         // Create a fresh renderer per export and drop it immediately afterward so
         // idle exports retain zero extra GPU/RAM buffers.
-        let mut renderer = Renderer::new(backend);
+        let mut renderer = Renderer::for_export(backend);
         let reply = run_export(
             &mut renderer,
             load_id,

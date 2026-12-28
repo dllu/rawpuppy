@@ -216,6 +216,10 @@ fn spatial_detail_matches_cpu_after_native_gpu_composition() {
         .unwrap();
     let mut renderer = Renderer::new(backend);
     let actual = renderer.render(image.clone(), &edits, None).unwrap();
+    let exported = Renderer::for_export(backend)
+        .render(image.clone(), &edits, None)
+        .unwrap();
+    assert_eq!(exported.pixels, actual.pixels);
     let mut gpu = rawpuppy::gpu::GpuRenderer::new(backend).unwrap();
     let direct = gpu.render(image, &edits, None).unwrap();
     for output in [actual, direct] {

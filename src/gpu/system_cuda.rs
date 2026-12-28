@@ -21,11 +21,7 @@ use cudarc::{
     nvrtc::{CompileOptions, Ptx, compile_ptx_with_opts},
 };
 use sha2::{Digest, Sha256};
-use std::{
-    marker::PhantomData,
-    mem::{ManuallyDrop, MaybeUninit},
-    sync::Arc,
-};
+use std::{marker::PhantomData, sync::Arc};
 
 pub struct SystemCuda {
     client: ComputeClient<CudaRuntime>,
@@ -35,6 +31,7 @@ pub struct SystemCuda {
     source: Option<Arc<SensorImage>>,
     lattice_advised: bool,
     layer_atlas: super::synthesis::Atlas,
+    pub(crate) verify_output: bool,
 }
 
 struct HostArray<'a> {
@@ -50,10 +47,10 @@ impl<'a> HostArray<'a> {
             _allocation: PhantomData,
         }
     }
-    fn write<T>(slice: &'a mut [MaybeUninit<T>], elements_per_item: usize) -> Self {
+    fn write(slice: &'a mut [[f32; 4]]) -> Self {
         Self {
             pointer: slice.as_mut_ptr() as usize as u64,
-            length: slice.len() * elements_per_item,
+            length: slice.len() * 4,
             _allocation: PhantomData,
         }
     }
@@ -67,21 +64,32 @@ impl Drop for Synchronize<'_> {
     }
 }
 
-fn uninitialized<T>(length: usize) -> Result<Vec<MaybeUninit<T>>> {
+fn output_buffer(length: usize) -> Result<Vec<[f32; 4]>> {
     let mut buffer = Vec::new();
     buffer.try_reserve_exact(length)?;
-    // SAFETY: every bit state is valid for MaybeUninit<T>; no T is read here.
-    unsafe {
-        buffer.set_len(length);
-    }
-    advise_owned(&buffer, false);
-    // SAFETY: the entire reserved allocation is writable. Zeroing MaybeUninit
-    // bytes is valid even for T with restricted bit patterns. CPU first touch
-    // installs the page-table entries before the GPU starts writing the result.
-    unsafe {
-        std::ptr::write_bytes(buffer.as_mut_ptr(), 0, length);
-    }
+    advise_owned(buffer.spare_capacity_mut(), false);
+    // CPU first touch installs the page-table entries before GPU writes.
+    buffer.resize(length, [0.; 4]);
     Ok(buffer)
+}
+
+fn render_tile(
+    output: &mut [[f32; 4]],
+    check: Option<&mut [[f32; 4]]>,
+    mut dispatch: impl FnMut(&mut [[f32; 4]]) -> Result<()>,
+) -> Result<()> {
+    dispatch(output)?;
+    if let Some(check) = check {
+        // This compositor is deterministic. A transient bad sensor read can
+        // produce perfectly finite colours, so compare every channel before
+        // sharpening can spread an error. Each dispatch synchronizes separately.
+        dispatch(check)?;
+        ensure!(
+            bytemuck::cast_slice::<_, u8>(output) == bytemuck::cast_slice::<_, u8>(check),
+            "CUDA system-memory renders disagree. Retry with --backend cpu"
+        );
+    }
+    Ok(())
 }
 
 pub(super) fn advise_owned<T>(slice: &[T], collapse: bool) {
@@ -128,13 +136,6 @@ pub(super) fn advise_owned<T>(slice: &[T], collapse: bool) {
     #[cfg(not(target_os = "linux"))]
     let _ = (slice, collapse);
 }
-unsafe fn initialized<T>(buffer: Vec<MaybeUninit<T>>) -> Vec<T> {
-    let mut buffer = ManuallyDrop::new(buffer);
-    // SAFETY: caller proves every element was initialized. MaybeUninit<T> has
-    // exactly T's layout, and ownership transfers using the same allocator.
-    unsafe { Vec::from_raw_parts(buffer.as_mut_ptr().cast(), buffer.len(), buffer.capacity()) }
-}
-
 fn compile<K: CubeKernel>(kernel: K) -> Result<(String, String, usize)> {
     let task = KernelTask::<CudaCompiler, _>::new(kernel);
     let mut options = <CudaCompiler as Compiler>::CompilationOptions::default();
@@ -217,6 +218,7 @@ impl SystemCuda {
             source: None,
             lattice_advised: false,
             layer_atlas: Default::default(),
+            verify_output: false,
         }))
     }
 
@@ -364,7 +366,12 @@ impl SystemCuda {
             self.source = Some(image.clone());
             advise_owned(&image.data, true);
         }
-        let tile_pixels = output_tile_pixels(tile_bytes)?;
+        // Keep the independent export buffer bounded even without detail tiles.
+        let tile_pixels = output_tile_pixels(if self.verify_output {
+            tile_bytes.min(4 * 1024 * 1024)
+        } else {
+            tile_bytes
+        })?;
         let uses_lattice =
             edits.tone.mapper == ToneMapper::AgxSdr && pipeline.agx_formation.is_none();
         let lattice: &[f32] = if uses_lattice {
@@ -376,7 +383,11 @@ impl SystemCuda {
             advise_owned(lattice, true);
             self.lattice_advised = true;
         }
-        let mut pixels = uninitialized::<[f32; 4]>(count)?;
+        let mut pixels = output_buffer(count)?;
+        let mut check = self
+            .verify_output
+            .then(|| output_buffer(count.min(tile_pixels)))
+            .transpose()?;
         let atlas = std::mem::take(&mut self.layer_atlas);
         let result = (|| -> Result<()> {
             for start in (0..count).step_by(tile_pixels) {
@@ -386,28 +397,30 @@ impl SystemCuda {
                     "Output tile exceeds GPU addressing; use CPU"
                 );
                 output_tile_dimensions(&mut dims, width, height, start, tile_count);
-                let result = self.launch(
-                    &[
-                        HostArray::read(&image.data),
-                        HostArray::read(&dims),
-                        HostArray::read(&params),
-                        HostArray::read(atlas.data()),
-                        HostArray::read(lattice),
-                        HostArray::read(&layer_info),
-                        HostArray::read(&index),
-                        HostArray::write(&mut pixels[start..start + tile_count], 4),
-                    ],
-                    tile_count,
-                );
-                result?;
+                render_tile(
+                    &mut pixels[start..start + tile_count],
+                    check.as_mut().map(|scratch| &mut scratch[..tile_count]),
+                    |output| {
+                        self.launch(
+                            &[
+                                HostArray::read(&image.data),
+                                HostArray::read(&dims),
+                                HostArray::read(&params),
+                                HostArray::read(atlas.data()),
+                                HostArray::read(lattice),
+                                HostArray::read(&layer_info),
+                                HostArray::read(&index),
+                                HostArray::write(output),
+                            ],
+                            tile_count,
+                        )
+                    },
+                )?;
             }
             Ok(())
         })();
         self.layer_atlas = atlas;
         result?;
-        // SAFETY: every tile writes all four channels of every pixel; every launch
-        // completed before this allocation becomes a Vec of initialized pixels.
-        let pixels = unsafe { initialized(pixels) };
         Ok(Rendered {
             width,
             height,
@@ -418,6 +431,7 @@ impl SystemCuda {
 
 #[cfg(test)]
 mod tests {
+    use super::render_tile;
     use cubecl::{
         Compiler, CubeTask,
         codegen::InfoBuilder,
@@ -428,6 +442,42 @@ mod tests {
         driver::{CudaContext, LaunchConfig, PushKernelArg, sys::CUdevice_attribute::*},
         nvrtc::{CompileOptions, compile_ptx_with_opts},
     };
+
+    #[test]
+    fn only_verified_tiles_run_twice() {
+        let mut output = [[0.; 4]; 7];
+        let mut check = [[0.; 4]; 7];
+        let mut calls = 0;
+        let mut render = |pixels: &mut [[f32; 4]]| {
+            calls += 1;
+            pixels.fill([-0.1, 0.5, 1.3, 1.]);
+            Ok(())
+        };
+        render_tile(&mut output, None, &mut render).unwrap();
+        assert_eq!(check, [[0.; 4]; 7]);
+        render_tile(&mut output, Some(&mut check), render).unwrap();
+        assert_eq!(calls, 3);
+        assert_eq!(output, check);
+    }
+
+    #[test]
+    fn reject_a_finite_streak_in_either_pass() {
+        for bad_pass in [1, 2] {
+            let mut output = [[0.; 4]; 3 * 512];
+            let mut check = output;
+            let mut pass = 0;
+            let error = render_tile(&mut output, Some(&mut check), |pixels| {
+                pass += 1;
+                pixels.fill([0.56, 0.44, 0.33, 1.]);
+                if pass == bad_pass {
+                    pixels[602..739].fill([0., 0.4, 1., 1.]);
+                }
+                Ok(())
+            })
+            .unwrap_err();
+            assert!(error.to_string().contains("renders disagree"));
+        }
+    }
 
     #[cube(launch_unchecked)]
     fn probe(input: &Array<f32>, output: &mut Array<f32>) {

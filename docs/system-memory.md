@@ -26,10 +26,17 @@ ordinary edit changes update data rather than recompile a program.
 Immutable `Arc<SensorImage>` ownership keeps the current source alive and prevents
 mutable access through a unique Arc while kernels use it. Each launch synchronizes
 before borrowed parameters or output can be read, modified or dropped. An RAII
-guard also synchronizes during error propagation and unwinding. Output allocations
-remain `MaybeUninit` until every tile has written all components successfully.
-Retired sources are released after replacement. Sensor cleanup uses a separate
-cached system allocation when requested, leaving original samples unchanged.
+guard also synchronizes during error propagation and unwinding. The CPU initializes
+the output allocation before the GPU writes it. Retired sources are released after
+replacement.
+
+The editor and CLI use `Renderer::for_export` for file output. On coherent CUDA
+system memory this runs the deterministic compositor twice per tile and checks
+that all RGBA bits agree before detail filtering. The second buffer is limited
+to 4 MiB. Auto falls back to the CPU on a mismatch. Explicit CUDA reports an
+error for an inconsistent base render. Interactive previews and Bayer inference
+still run once. The check catches transient disagreement and cannot detect
+the same error in both passes. [Rice export investigation](2026-12-27-cuda-export-verification.md)
 
 Launches retain checked addressing and bounded tile indexing. The system path
 does not inherit a storage-buffer binding-size limit from a copied allocation,

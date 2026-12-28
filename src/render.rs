@@ -38,6 +38,8 @@ pub struct Renderer {
     backend: Backend,
     #[cfg(feature = "gpu")]
     cuda_memory: CudaMemoryMode,
+    #[cfg(feature = "cuda")]
+    verify_cuda: bool,
     initialized: bool,
     #[cfg(feature = "gpu")]
     gpu: Option<crate::gpu::GpuRenderer>,
@@ -51,6 +53,15 @@ pub struct Renderer {
 impl Renderer {
     pub fn new(backend: Backend) -> Self {
         Self::with_cuda_memory(backend, CudaMemoryMode::Auto)
+    }
+    /// Use a separate renderer for file exports so checking CUDA results
+    /// never adds a second pass to interactive previews.
+    pub fn for_export(backend: Backend) -> Self {
+        Self {
+            #[cfg(feature = "cuda")]
+            verify_cuda: true,
+            ..Self::new(backend)
+        }
     }
     #[cfg(all(test, feature = "gpu"))]
     pub(crate) fn with_test_gpu(backend: Backend, gpu: crate::gpu::GpuRenderer) -> Self {
@@ -67,6 +78,8 @@ impl Renderer {
             backend,
             #[cfg(feature = "gpu")]
             cuda_memory,
+            #[cfg(feature = "cuda")]
+            verify_cuda: false,
             initialized: false,
             #[cfg(feature = "gpu")]
             gpu: None,
@@ -238,6 +251,12 @@ impl Renderer {
                 Ok(gpu) => {
                     self.label = gpu.name().into();
                     self.gpu = Some(gpu);
+                    #[cfg(feature = "cuda")]
+                    if self.verify_cuda
+                        && let Some(crate::gpu::GpuRenderer::CudaSystem(session)) = &mut self.gpu
+                    {
+                        session.verify_output = true;
+                    }
                 }
                 Err(e) if self.backend == Backend::Auto => self.label = format!("CPU ({e})"),
                 Err(e) => {

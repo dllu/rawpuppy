@@ -189,7 +189,7 @@ fn main() -> Result<()> {
             }
             let image = std::sync::Arc::new(SensorImage::open(&input)?);
             let mut edits = sidecar::load_for_default(&input, Edits::for_image(&image))?;
-            let mut renderer = Renderer::new(cli.backend);
+            let mut renderer = Renderer::for_export(cli.backend);
             renderer.set_document(input.clone());
             let mut report = rawpuppy::perspective::Engine::default().run(
                 &mut renderer,
@@ -261,7 +261,7 @@ fn main() -> Result<()> {
             if denoise_iso.is_some() {
                 edits.raw.denoise_iso = denoise_iso;
             }
-            let mut renderer = Renderer::new(cli.backend);
+            let mut renderer = Renderer::for_export(cli.backend);
             renderer.set_document(input.clone());
             let capture = image.metadata.capture.clone();
             let rendered = renderer.render(image, &edits, max_edge)?;
@@ -304,7 +304,7 @@ fn main() -> Result<()> {
             );
             let image = std::sync::Arc::new(SensorImage::open(&input)?);
             let mut edits = sidecar::load_for_default(&input, Edits::for_image(&image))?;
-            let mut renderer = Renderer::new(cli.backend);
+            let mut renderer = Renderer::for_export(cli.backend);
             renderer.set_document(input.clone());
             let (w, h) = renderer.dimensions(image.clone(), &edits, None)?;
             let dabs: Vec<_> = erase
