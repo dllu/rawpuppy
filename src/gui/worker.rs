@@ -588,7 +588,7 @@ pub(super) fn worker_with_progress(
                     report_progress(
                         scope,
                         stage,
-                        (total_jobs > 1).then(|| index as f32 / total_jobs as f32),
+                        (total_jobs > 1).then_some(index as f32 / total_jobs as f32),
                     );
                     let settings = crate::moebius::Sampling {
                         steps,

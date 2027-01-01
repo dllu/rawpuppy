@@ -444,9 +444,8 @@ impl SensorImage {
             lens_warnings.push(format!("{e:#}"));
             None
         });
-        let positive = |v: rawler::formats::tiff::Rational| {
-            (v.n > 0 && v.d > 0).then(|| v.n as f32 / v.d as f32)
-        };
+        let positive =
+            |v: rawler::formats::tiff::Rational| (v.n > 0 && v.d > 0).then(|| v.as_f32());
         let mut metadata = Metadata {
             capture: crate::metadata::Capture::from_raw(raw_metadata.as_ref(), &source)?,
             iso: raw_metadata.as_ref().and_then(|m| {

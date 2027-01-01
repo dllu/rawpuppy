@@ -1,7 +1,5 @@
 name: Native learning
 on:
-  schedule:
-    - cron: '23 9 * * *'
   workflow_dispatch:
     inputs:
       verify_corpus:
@@ -77,7 +75,7 @@ jobs:
           PYTHONPATH: runtime
         run: python -m unittest discover -s runtime/tests
       - name: Verify AI reconstruction
-        if: github.event_name == 'workflow_dispatch' && inputs.verify_corpus
+        if: inputs.verify_corpus
         shell: bash
         run: |
           unset LIBTORCH_USE_PYTORCH LD_LIBRARY_PATH DYLD_LIBRARY_PATH
