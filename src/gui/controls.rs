@@ -531,27 +531,8 @@ impl Editor {
                                 });
                             });
                             Section::Output.show(ui, &previous, |ui, _| {
-                                let previous_space = self.space;
-                                egui::ComboBox::from_label("Export color")
-                                    .selected_text(format!("{:?}", self.space))
-                                    .show_ui(ui, |ui| {
-                                        for space in [
-                                            OutputSpace::Srgb,
-                                            OutputSpace::DisplayP3,
-                                            OutputSpace::AdobeRgb,
-                                            OutputSpace::Rec2020,
-                                            OutputSpace::LinearSrgb,
-                                        ] {
-                                            ui.selectable_value(
-                                                &mut self.space,
-                                                space,
-                                                format!("{space:?}"),
-                                            );
-                                        }
-                                    });
-                                if previous_space != self.space && self.warnings.enabled() {
-                                    self.changed();
-                                }
+                                self.export_controls(ui);
+                                ui.separator();
                                 if ui
                                     .add_enabled(
                                         self.hdr_white_scale.is_none() && !self.dialog_open,

@@ -7,6 +7,8 @@ use crate::{
 use anyhow::Result;
 use std::sync::Arc;
 
+mod resize;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum Backend {
     #[default]
@@ -38,8 +40,7 @@ pub struct Renderer {
     backend: Backend,
     #[cfg(feature = "gpu")]
     cuda_memory: CudaMemoryMode,
-    #[cfg(feature = "cuda")]
-    verify_cuda: bool,
+    export: bool,
     initialized: bool,
     #[cfg(feature = "gpu")]
     gpu: Option<crate::gpu::GpuRenderer>,
@@ -54,12 +55,11 @@ impl Renderer {
     pub fn new(backend: Backend) -> Self {
         Self::with_cuda_memory(backend, CudaMemoryMode::Auto)
     }
-    /// Use a separate renderer for file exports so checking CUDA results
-    /// never adds a second pass to interactive previews.
+    /// File exports verify coherent CUDA output and antialias reductions.
+    /// Interactive previews continue to sample directly at the requested size.
     pub fn for_export(backend: Backend) -> Self {
         Self {
-            #[cfg(feature = "cuda")]
-            verify_cuda: true,
+            export: true,
             ..Self::new(backend)
         }
     }
@@ -78,8 +78,7 @@ impl Renderer {
             backend,
             #[cfg(feature = "gpu")]
             cuda_memory,
-            #[cfg(feature = "cuda")]
-            verify_cuda: false,
+            export: false,
             initialized: false,
             #[cfg(feature = "gpu")]
             gpu: None,
@@ -252,7 +251,7 @@ impl Renderer {
                     self.label = gpu.name().into();
                     self.gpu = Some(gpu);
                     #[cfg(feature = "cuda")]
-                    if self.verify_cuda
+                    if self.export
                         && let Some(crate::gpu::GpuRenderer::CudaSystem(session)) = &mut self.gpu
                     {
                         session.verify_output = true;
@@ -281,9 +280,28 @@ impl Renderer {
         edits: &Edits,
         max_edge: Option<usize>,
     ) -> Result<Rendered> {
+        self.render_with_progress(image, edits, max_edge, |_| {})
+    }
+
+    pub(crate) fn render_with_progress(
+        &mut self,
+        image: Arc<SensorImage>,
+        edits: &Edits,
+        max_edge: Option<usize>,
+        progress: impl FnMut(f32),
+    ) -> Result<Rendered> {
         let image = self.prepare_source(image, edits)?;
-        let (w, h) = Pipeline::compile(&image, edits)?.dimensions(max_edge);
-        self.render_region(image, edits, [0., 0., 1., 1.], w, h)
+        let native = Pipeline::compile(&image, edits)?.dimensions(None).into();
+        let size = crate::geometry::fit_size(native, max_edge);
+        if self.export && size != native {
+            return resize::render(
+                native,
+                size,
+                |region, w, h| self.render_region(image.clone(), edits, region, w, h),
+                progress,
+            );
+        }
+        self.render_region(image, edits, crate::geometry::FULL_FRAME, size[0], size[1])
     }
     pub fn render_region(
         &mut self,
@@ -296,10 +314,7 @@ impl Renderer {
         if edits.detail.enabled() {
             edits.validate()?;
             let m = &image.metadata;
-            let source = [
-                ((m.width as f64 * edits.geometry.crop[2] as f64).round() as usize).max(1),
-                ((m.height as f64 * edits.geometry.crop[3] as f64).round() as usize).max(1),
-            ];
+            let source = crate::geometry::cropped_size(m.width, m.height, edits.geometry.crop);
             let plan = crate::detail::Plan::new(&edits.detail, region, [width, height], source)?;
             return crate::detail::render(&plan, region, width, height, |region, width, height| {
                 self.render_composed_region(image.clone(), edits, region, width, height)

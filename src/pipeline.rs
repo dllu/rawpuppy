@@ -283,12 +283,7 @@ impl<'a> Pipeline<'a> {
     }
 
     pub fn dimensions(&self, max_edge: Option<usize>) -> (usize, usize) {
-        let (w, h) = (self.geometry.width, self.geometry.height);
-        let ratio = max_edge.map_or(1., |m| (m as f64 / w.max(h) as f64).min(1.));
-        (
-            ((w as f64 * ratio).round() as usize).max(1),
-            ((h as f64 * ratio).round() as usize).max(1),
-        )
+        crate::geometry::fit_size([self.geometry.width, self.geometry.height], max_edge).into()
     }
 
     pub fn render(&self, max_edge: Option<usize>) -> Result<Rendered> {

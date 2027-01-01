@@ -8,6 +8,22 @@ use anyhow::{Result, ensure};
 
 pub const FULL_FRAME: [f32; 4] = [0., 0., 1., 1.];
 
+pub(crate) fn cropped_size(width: usize, height: usize, crop: [f32; 4]) -> [usize; 2] {
+    [
+        ((width as f64 * f64::from(crop[2])).round() as usize).max(1),
+        ((height as f64 * f64::from(crop[3])).round() as usize).max(1),
+    ]
+}
+
+/// Keep the cropped aspect ratio and never enlarge a smaller image.
+pub(crate) fn fit_size([w, h]: [usize; 2], max_edge: Option<usize>) -> [usize; 2] {
+    let Some(limit) = max_edge.filter(|&limit| limit < w.max(h)) else {
+        return [w, h];
+    };
+    let ratio = limit as f64 / w.max(h) as f64;
+    [w, h].map(|edge| ((edge as f64 * ratio).round() as usize).max(1))
+}
+
 /// Express a normalized subrectangle in its parent rectangle's coordinates.
 pub(crate) fn subrect(parent: [f32; 4], child: [f32; 4]) -> [f32; 4] {
     [
@@ -65,14 +81,15 @@ impl Geometry {
             [0., 0., 1.],
         ];
         let k = [[f, 0., 0.5], [0., f / aspect, 0.5], [0., 0., 1.]];
+        let [width, height] = cropped_size(width, height, e.crop);
         Ok(Self {
             homography: multiply(k, multiply(multiply(yaw, multiply(pitch, roll)), kinv)),
             distortion: e.distortion,
             ca: e.chromatic_aberration,
             crop: e.crop,
             aspect,
-            width: ((width as f64 * e.crop[2] as f64).round() as usize).max(1),
-            height: ((height as f64 * e.crop[3] as f64).round() as usize).max(1),
+            width,
+            height,
             lens: crate::lens::Correction::default(),
         })
     }

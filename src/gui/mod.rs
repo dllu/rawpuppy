@@ -39,6 +39,7 @@ mod framing;
 mod history;
 mod inspection;
 mod navigator;
+mod output;
 mod preferences;
 mod scopes;
 mod sliders;
@@ -58,6 +59,7 @@ use worker::{Busy, ErrorScope, PreviewPixels, Reply, Work, export_worker, worker
 mod probe;
 use history::History;
 use inspection::{Inspection, Sampling, ViewOptions, Warnings};
+use output::ExportOptions;
 use scopes::{Scope, Scopes};
 
 enum Pending {
@@ -65,13 +67,13 @@ enum Pending {
     Open(PathBuf),
 }
 
-pub(super) enum DialogResult {
+enum DialogResult {
     OpenPhoto(Option<PathBuf>),
     ExportPhoto {
         original: PathBuf,
         image: Arc<SensorImage>,
         edits: Box<Edits>,
-        space: OutputSpace,
+        options: ExportOptions,
         destination: Option<PathBuf>,
     },
     DisplayProfile(Option<PathBuf>),
@@ -172,7 +174,8 @@ struct Editor {
     wayland_surface: Option<display::WaylandSurface>,
     #[cfg(target_os = "linux")]
     wayland_surface_checked: bool,
-    space: OutputSpace,
+    export_options: ExportOptions,
+    export_options_open: bool,
     zoom: f32,
     center: [f32; 2],
     viewport: [f32; 4],
@@ -371,7 +374,8 @@ impl Editor {
             wayland_surface: None,
             #[cfg(target_os = "linux")]
             wayland_surface_checked: false,
-            space: OutputSpace::Srgb,
+            export_options: ExportOptions::default(),
+            export_options_open: false,
             zoom: 1.,
             center: [0.5; 2],
             viewport: [0., 0., 1., 1.],
@@ -463,17 +467,31 @@ impl eframe::App for Editor {
             }
         }
         self.canvas_shortcuts(ui);
-        if ctx.input(|i| i.viewport().close_requested()) && self.dirty() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.pending = Some(Pending::Close);
-            self.finish_edit_gesture();
-            self.close_after_save = true;
-            self.save();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.request_close(&ctx);
         }
         self.workspace(ui);
         self.preferences_window(&ctx);
         self.edit_clipboard_picker(&ctx);
         self.autosave_tick(&ctx);
+        if self.close_after_save
+            && matches!(self.pending, Some(Pending::Close))
+            && let Some(export) = &self.export_activity
+        {
+            let modal = egui::Modal::new(egui::Id::new("finish-export")).show(&ctx, |ui| {
+                ui.set_max_width(360.);
+                ui.heading("Finishing export before closing");
+                ui.add(egui::Label::new(&export.filename).truncate());
+                ui.label(&export.stage);
+                if let Some(fraction) = export.fraction {
+                    ui.add(egui::ProgressBar::new(fraction));
+                }
+                ui.button("Keep editing").clicked()
+            });
+            if modal.inner || modal.should_close() {
+                self.cancel_pending();
+            }
+        }
         if let Some(message) = self.error.clone() {
             egui::Window::new("Could not complete operation")
                 .collapsible(false)

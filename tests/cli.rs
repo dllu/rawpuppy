@@ -221,3 +221,46 @@ fn cli_export_write_failure_does_not_publish_or_replace_files() {
         }
     }
 }
+
+#[test]
+fn scaled_export_filters_fine_lines_in_linear_light() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("stripes.png");
+    let output = dir.path().join("small.png");
+    image::RgbImage::from_fn(99, 63, |x, y| {
+        let r = if x % 2 == 0 { 255 } else { 0 };
+        let g = if y % 2 == 0 { 255 } else { 0 };
+        image::Rgb([r, g, 255 - r])
+    })
+    .save(&input)
+    .unwrap();
+    let mut edits = Edits::default();
+    edits.tone.mapper = rawpuppy::edits::ToneMapper::Linear;
+    sidecar::save(&sidecar::path_for(&input), &edits).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_rawpuppy"))
+        .args(["--backend", "cpu", "export"])
+        .arg(input)
+        .arg(&output)
+        .args(["--max-edge", "33", "--color-space", "linear-srgb"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let image = image::open(output).unwrap().to_rgba16();
+    assert_eq!(image.dimensions(), (33, 21));
+    // At a 3:1 reduction, sampling just the centre aliases to alternating
+    // fully saturated colors. Check every pixel with a complete footprint.
+    for y in 1..20 {
+        for x in 1..32 {
+            let [r, g, b, a] = image.get_pixel(x, y).0;
+            assert_eq!(a, u16::MAX);
+            assert!(
+                [r, g, b].iter().all(|v| v.abs_diff(32768) <= 2),
+                "({x}, {y}) = {r} {g} {b}"
+            );
+        }
+    }
+}

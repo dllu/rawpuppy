@@ -45,18 +45,7 @@ impl Editor {
                         {
                             self.save();
                         }
-                        if ui
-                            .add_enabled(
-                                self.export_activity.is_none() && !self.dialog_open,
-                                egui::Button::new("Export…"),
-                            )
-                            .on_hover_text(
-                                "Export in background without blocking editing · Ctrl/Cmd+E",
-                            )
-                            .clicked()
-                        {
-                            self.export(&ctx);
-                        }
+                        self.export_button(ui);
                         ui.separator();
                         ui.add_enabled_ui(self.busy.is_none(), |ui| {
                             if ui
@@ -196,4 +185,59 @@ impl Editor {
             });
         });
     }
+}
+
+/// A primary action with an adjacent button for its options.
+pub(super) fn split_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    action_hint: &str,
+    select_hint: &str,
+) -> (egui::Response, egui::Response) {
+    let label = egui::WidgetText::from(label).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    let height = ui.spacing().interact_size.y;
+    let width = label.size().x + 2. * ui.spacing().button_padding.x + 1. + height;
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 1.;
+            let left = egui::CornerRadius {
+                ne: 0,
+                se: 0,
+                ..egui::CornerRadius::same(CONTROL_RADIUS)
+            };
+            let right = egui::CornerRadius {
+                nw: 0,
+                sw: 0,
+                ..egui::CornerRadius::same(CONTROL_RADIUS)
+            };
+            let action = ui
+                .add(egui::Button::new(label).corner_radius(left))
+                .on_hover_text(action_hint);
+            let arrow = ui
+                .add(
+                    egui::Button::new("")
+                        .min_size(Vec2::splat(height))
+                        .corner_radius(right),
+                )
+                .on_hover_text(select_hint);
+            arrow.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, arrow.enabled(), select_hint)
+            });
+            let icon = Rect::from_center_size(arrow.rect.center(), Vec2::new(10., 6.));
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![icon.left_top(), icon.right_top(), icon.center_bottom()],
+                ui.style().interact(&arrow).fg_stroke.color,
+                egui::Stroke::NONE,
+            ));
+            (action, arrow)
+        },
+    )
+    .inner
 }

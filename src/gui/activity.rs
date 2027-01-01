@@ -61,7 +61,7 @@ impl ExportActivity {
         Self {
             id,
             filename,
-            stage: "Rendering full resolution…".into(),
+            stage: "Preparing export…".into(),
             fraction: Some(0.1),
             started: Instant::now(),
         }

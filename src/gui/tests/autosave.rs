@@ -203,3 +203,97 @@ fn selectable_buttons_do_not_resize_or_move_neighbours_on_hover_or_selection() {
         }
     }
 }
+
+#[test]
+fn closing_waits_for_export_and_for_the_snapshot_that_restores_an_undo() {
+    for export_first in [false, true] {
+        let (mut app, ctx, requests, replies) = editor();
+        let dest = PathBuf::from("print.png");
+        app.export_activity = Some(activity::ExportActivity::new(42, &dest));
+        let before = app.edits.clone();
+        app.edits.scene.exposure = 2.;
+        app.remember(before.clone());
+        app.save();
+        let stale = requests.try_recv().unwrap();
+        app.undo();
+        assert!(!app.dirty());
+        app.request_close(&ctx);
+        assert!(!app.autosave.closing);
+        let finish_export = || {
+            replies
+                .send(Reply::Exported {
+                    load_id: 42,
+                    path: dest.clone(),
+                })
+                .unwrap();
+        };
+        if export_first {
+            finish_export();
+            app.poll(&ctx);
+            assert!(!app.autosave.closing);
+        }
+        saved(&replies, stale);
+        app.poll(&ctx);
+        assert!(!app.autosave.closing);
+        assert_eq!(saved(&replies, requests.try_recv().unwrap()), before);
+        app.poll(&ctx);
+        assert_eq!(app.autosave.closing, export_first);
+        if !export_first {
+            finish_export();
+            app.poll(&ctx);
+        }
+        assert!(app.autosave.closing);
+        assert!(!app.dirty());
+        assert!(requests.try_recv().is_err());
+    }
+}
+
+#[test]
+fn failed_export_or_keep_editing_cancels_the_pending_close() {
+    for failure in [false, true] {
+        let (mut app, ctx, requests, replies) = editor();
+        let dest = PathBuf::from("print.png");
+        app.export_activity = Some(activity::ExportActivity::new(25, &dest));
+        app.request_close(&ctx);
+        assert!(matches!(app.pending, Some(Pending::Close)));
+        assert!(!app.autosave.closing);
+        let reply = if failure {
+            Reply::Error {
+                scope: ErrorScope::Export(25),
+                message: "Disk full".into(),
+            }
+        } else {
+            app.cancel_pending();
+            Reply::Exported {
+                load_id: 25,
+                path: dest,
+            }
+        };
+        replies.send(reply).unwrap();
+        app.poll(&ctx);
+        assert!(!app.autosave.closing);
+        assert!(app.pending.is_none());
+        assert_eq!(app.error.is_some(), failure);
+        assert!(requests.try_recv().is_err());
+    }
+}
+
+#[test]
+fn switching_photos_after_undo_waits_for_the_correction_to_reach_disk() {
+    let (mut app, ctx, requests, replies) = editor();
+    app.tx = app.save_tx.clone();
+    let original = app.edits.clone();
+    app.edits.scene.exposure = 0.5;
+    app.remember(original.clone());
+    app.save();
+    app.undo();
+    let next = PathBuf::from("next.png");
+    app.request_open(next.clone());
+    saved(&replies, requests.try_recv().unwrap());
+    assert!(requests.try_recv().is_err());
+    app.poll(&ctx);
+    assert_eq!(saved(&replies, requests.try_recv().unwrap()), original);
+    assert!(requests.try_recv().is_err());
+    app.poll(&ctx);
+    assert!(matches!(requests.try_recv().unwrap(), Work::Open {path,..} if path == next));
+}

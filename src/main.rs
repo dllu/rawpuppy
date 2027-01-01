@@ -70,6 +70,7 @@ enum Command {
         sidecar: Option<PathBuf>,
         #[arg(long, allow_hyphen_values = true, default_value_t = 0.0)]
         exposure: f32,
+        /// Limit the cropped long edge in pixels. Downsampling filters the full-resolution edits.
         #[arg(long)]
         max_edge: Option<usize>,
         #[arg(long, value_enum, default_value = "srgb")]
@@ -106,6 +107,7 @@ enum Command {
         steps: usize,
         #[arg(long, default_value_t = 0)]
         seed: i64,
+        /// Limit the cropped long edge in pixels. Downsampling filters the full-resolution edits.
         #[arg(long)]
         max_edge: Option<usize>,
         #[arg(long)]

@@ -182,7 +182,7 @@ fn background_export_does_not_block_editing_or_previews_and_reports_progress() {
         dest.clone(),
         image,
         app.edits.clone(),
-        OutputSpace::Srgb,
+        ExportOptions::default(),
     );
     // Foreground UI must NOT be blocked by background export.
     assert!(app.busy.is_none());
@@ -339,7 +339,7 @@ fn export_worker_emits_stage_progress_and_writes_output() {
     let dir = tempfile::tempdir().unwrap();
     let original = dir.path().join("photo.png");
     let destination = dir.path().join("exported.jpg");
-    image::RgbImage::from_pixel(4, 4, image::Rgb([100, 120, 140]))
+    image::RgbImage::from_pixel(24, 16, image::Rgb([100, 120, 140]))
         .save(&original)
         .unwrap();
     let source = Arc::new(SensorImage::open(&original).unwrap());
@@ -361,7 +361,11 @@ fn export_worker_emits_stage_progress_and_writes_output() {
         path: destination.clone(),
         image: source,
         edits: Edits::default(),
-        space: OutputSpace::Srgb,
+        options: ExportOptions {
+            limit: true,
+            long_edge: 12,
+            ..Default::default()
+        },
     })
     .unwrap();
     let Reply::Exported { load_id, path } = reply_rx
@@ -372,13 +376,15 @@ fn export_worker_emits_stage_progress_and_writes_output() {
     };
     assert_eq!(load_id, 9);
     assert_eq!(path, destination);
-    assert!(destination.is_file());
+    assert_eq!(image::image_dimensions(&destination).unwrap(), (12, 8));
     let stages: Vec<_> = progress_rx.try_iter().collect();
     assert!(
         stages.len() >= 2,
         "Expected multi-stage progress updates, got {stages:?}"
     );
     assert!(stages.iter().all(|u| u.scope == ErrorScope::Export(9)));
+    assert!(stages[0].stage.contains("12 × 8"));
+    assert!(stages.windows(2).all(|s| s[0].fraction <= s[1].fraction));
     drop(tx);
     handle.join().unwrap();
 }
@@ -464,4 +470,101 @@ fn activity_overlays_render_cleanly_in_every_slow_processing_state() {
     });
     assert!(app.has_visible_activity());
     draw(&mut app, 0.3);
+}
+
+#[test]
+fn export_settings_follow_crop_and_are_captured_before_the_dialog_returns() {
+    let (mut app, ctx, _work_rx, export_rx, _, _) = editor();
+    let image = app.image.clone().unwrap();
+    app.edits.geometry.crop = [0., 0., 0.5, 1.];
+    app.saved = app.edits.clone();
+    let options = ExportOptions {
+        limit: true,
+        long_edge: 600,
+        space: OutputSpace::DisplayP3,
+    };
+    assert_eq!(
+        app.export_options.dimensions(&image, &app.edits),
+        [800, 1200]
+    );
+    assert_eq!(options.dimensions(&image, &app.edits), [400, 600]);
+    app.dialog_tx
+        .send(DialogResult::ExportPhoto {
+            original: app.path.clone().unwrap(),
+            image,
+            edits: Box::new(app.edits.clone()),
+            options,
+            destination: Some(PathBuf::from("small.png")),
+        })
+        .unwrap();
+    app.export_options.long_edge = 350;
+    app.poll(&ctx);
+    let Work::Export {
+        image,
+        edits,
+        options,
+        ..
+    } = export_rx.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(options.dimensions(&image, &edits), [400, 600]);
+    assert_eq!(options.space, OutputSpace::DisplayP3);
+    assert!(!app.dirty());
+    assert!(!app.history.can_undo());
+}
+
+#[test]
+fn toolbar_size_and_color_controls_keep_the_popup_anchored_and_edits_clean() {
+    let (mut app, ctx, _work_rx, _export_rx, _, _) = editor();
+    app.export_options.long_edge = 640;
+    let mut time = 0.;
+    let mut draw = |events| {
+        time += 0.1;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 600.))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.horizontal(|ui| app.export_button(ui));
+            },
+        );
+        out.textures_delta.clear();
+        out
+    };
+    let frame = draw(vec![]);
+    let button = text_rect(&frame, |s| s == "Export…").unwrap();
+    let mut click = |pos| {
+        for pressed in [true, false] {
+            draw(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        draw(vec![]);
+        draw(vec![])
+    };
+    let menu = click(button.right_center() + Vec2::new(23., 0.));
+    let limit = text_rect(&menu, |s| s == "Limit long edge").unwrap();
+    let limited = click(limit.center());
+    assert_eq!(
+        text_rect(&limited, |s| s == "Limit long edge").unwrap(),
+        limit
+    );
+    assert!(text_rect(&limited, |s| s.contains("640 × 480 px")).is_some());
+    let colors = click(text_rect(&limited, |s| s == "sRGB").unwrap().center());
+    click(text_rect(&colors, |s| s == "Display P3").unwrap().center());
+    assert_eq!(app.export_options.space, OutputSpace::DisplayP3);
+    assert_eq!(app.export_options.max_edge(), Some(640));
+    assert!(!app.dirty());
+    assert!(!app.history.can_undo());
+    assert!(!app.preview_pending);
 }

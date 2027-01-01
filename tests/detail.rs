@@ -242,3 +242,18 @@ fn a_valid_subpixel_crop_remains_a_one_pixel_image_with_detail_enabled() {
     assert_eq!([actual.width, actual.height], [1, 1]);
     assert!(actual.pixels[0].iter().all(|v| v.is_finite()));
 }
+
+#[test]
+fn export_limits_do_not_enlarge_or_refilter_a_smaller_crop() {
+    let image = source();
+    let mut edits = Edits::for_image(&image);
+    edits.geometry.crop = [0.15, 0.1, 0.4, 0.8];
+    let mut renderer = Renderer::for_export(Backend::Cpu);
+    let full = renderer.render(image.clone(), &edits, None).unwrap();
+    let edge = full.width.max(full.height);
+    for limit in [edge, edge * 2] {
+        let limited = renderer.render(image.clone(), &edits, Some(limit)).unwrap();
+        assert_eq!((limited.width, limited.height), (full.width, full.height));
+        assert_eq!(limited.pixels, full.pixels);
+    }
+}

@@ -326,21 +326,23 @@ impl Editor {
         let ready = self.transfer_ready() && self.clipboard.pending.is_none();
         ui.add_enabled_ui(ready, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if let Some(choose) = split_button(
+                let (action, menu) = toolbar::split_button(
                     ui,
                     "Copy edits",
                     "Copy settings, including crop and retouch. Generated fills stay with this photo.",
                     "Choose modules to copy",
-                ) {
-                    self.select_or_transfer(ui.ctx(), Action::Copy, choose);
+                );
+                if action.clicked() || menu.clicked() {
+                    self.select_or_transfer(ui.ctx(), Action::Copy, menu.clicked());
                 }
-                if let Some(choose) = split_button(
+                let (action, menu) = toolbar::split_button(
                     ui,
                     "Paste edits",
                     "Apply all copied modules",
                     "Choose modules to paste",
-                ) {
-                    self.read_for_paste(ui.ctx(), choose);
+                );
+                if action.clicked() || menu.clicked() {
+                    self.read_for_paste(ui.ctx(), menu.clicked());
                 }
             });
         });
@@ -407,56 +409,6 @@ impl Editor {
             self.clipboard.picker = None;
         }
     }
-}
-
-/// A click on the label acts immediately; the adjacent arrow opens module selection.
-fn split_button(ui: &mut egui::Ui, label: &str, all_hint: &str, select_hint: &str) -> Option<bool> {
-    let label = egui::WidgetText::from(label).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Extend),
-        f32::INFINITY,
-        egui::TextStyle::Button,
-    );
-    let height = ui.spacing().interact_size.y;
-    let width = label.size().x + 2. * ui.spacing().button_padding.x + 1. + height;
-    ui.allocate_ui_with_layout(
-        Vec2::new(width, height),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 1.;
-            let left = egui::CornerRadius {
-                ne: 0,
-                se: 0,
-                ..egui::CornerRadius::same(CONTROL_RADIUS)
-            };
-            let right = egui::CornerRadius {
-                nw: 0,
-                sw: 0,
-                ..egui::CornerRadius::same(CONTROL_RADIUS)
-            };
-            let all = ui
-                .add(egui::Button::new(label).corner_radius(left))
-                .on_hover_text(all_hint);
-            let arrow = ui
-                .add(
-                    egui::Button::new("")
-                        .min_size(Vec2::splat(height))
-                        .corner_radius(right),
-                )
-                .on_hover_text(select_hint);
-            arrow.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, arrow.enabled(), select_hint)
-            });
-            let icon = Rect::from_center_size(arrow.rect.center(), Vec2::new(10., 6.));
-            ui.painter().add(egui::Shape::convex_polygon(
-                vec![icon.left_top(), icon.right_top(), icon.center_bottom()],
-                ui.style().interact(&arrow).fg_stroke.color,
-                egui::Stroke::NONE,
-            ));
-            (all.clicked() || arrow.clicked()).then_some(arrow.clicked())
-        },
-    )
-    .inner
 }
 
 #[cfg(test)]

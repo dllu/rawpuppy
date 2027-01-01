@@ -86,12 +86,24 @@ impl Editor {
     }
     pub(super) fn request_open(&mut self, path: PathBuf) {
         self.finish_edit_gesture();
-        if self.dirty() {
+        if self.dirty() || self.autosave.in_flight.is_some() {
             self.pending = Some(Pending::Open(path));
             self.close_after_save = true;
             self.save();
         } else {
             self.open(path);
+        }
+    }
+
+    pub(super) fn request_close(&mut self, ctx: &egui::Context) {
+        self.finish_edit_gesture();
+        // Undo can make the edits look clean while an older snapshot is
+        // still on its way to disk. Wait for its acknowledgement as well.
+        if self.dirty() || self.autosave.in_flight.is_some() || self.export_activity.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.pending = Some(Pending::Close);
+            self.close_after_save = true;
+            self.perform_pending(ctx);
         }
     }
 
@@ -314,11 +326,17 @@ impl Editor {
             .to_string_lossy()
             .into_owned();
         let edits = self.edits.clone();
-        let space = self.space;
+        let options = self.export_options;
+        let [w, h] = options.dimensions(&image, &edits);
+        let filename = if options.limit {
+            format!("{default}-{}px.jpg", w.max(h))
+        } else {
+            format!("{default}.jpg")
+        };
         self.spawn_dialog(ctx, move || {
             let destination = rfd::FileDialog::new()
-                .set_title("Export photograph")
-                .set_file_name(format!("{default}.jpg"))
+                .set_title(format!("Export photograph · {w} × {h} px"))
+                .set_file_name(filename)
                 .add_filter("JPEG", &["jpg", "jpeg"])
                 .add_filter("16-bit PNG", &["png"])
                 .add_filter("16-bit TIFF", &["tif", "tiff"])
@@ -328,7 +346,7 @@ impl Editor {
                 original,
                 image,
                 edits: Box::new(edits),
-                space,
+                options,
                 destination,
             }
         });
@@ -340,16 +358,14 @@ impl Editor {
         path: PathBuf,
         image: Arc<SensorImage>,
         edits: Edits,
-        space: OutputSpace,
+        mut options: ExportOptions,
     ) {
-        let space = if path
+        if path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("exr"))
         {
-            OutputSpace::LinearSrgb
-        } else {
-            space
-        };
+            options.space = OutputSpace::LinearSrgb;
+        }
         self.export_generation = self.export_generation.wrapping_add(1);
         let export_id = self.export_generation;
         self.export_activity = Some(activity::ExportActivity::new(export_id, &path));
@@ -365,7 +381,7 @@ impl Editor {
             path,
             image,
             edits,
-            space,
+            options,
         });
     }
 
@@ -378,9 +394,9 @@ impl Editor {
                     original,
                     image,
                     edits,
-                    space,
+                    options,
                     destination: Some(path),
-                } => self.start_export(original, path, image, *edits, space),
+                } => self.start_export(original, path, image, *edits, options),
                 DialogResult::DisplayProfile(Some(path)) => {
                     self.profile = Some(path);
                     self.changed();
@@ -731,11 +747,8 @@ impl Editor {
                     if self.busy.is_none() && self.export_activity.is_none() {
                         self.status = "Edits saved".into();
                     }
-                    if self.close_after_save && !self.dirty() {
-                        self.close_after_save = false;
+                    if self.close_after_save {
                         self.perform_pending(ctx);
-                    } else if self.close_after_save {
-                        self.save();
                     }
                 }
                 #[cfg(feature = "moebius")]
@@ -799,6 +812,9 @@ impl Editor {
                         .is_some_and(|e| e.id == load_id)
                     {
                         self.export_activity = None;
+                        if self.close_after_save && matches!(self.pending, Some(Pending::Close)) {
+                            self.perform_pending(ctx);
+                        }
                     }
                     if self.busy.is_none() {
                         self.status = format!(
@@ -827,6 +843,9 @@ impl Editor {
                         && self.export_activity.as_ref().is_some_and(|e| e.id == id)
                     {
                         self.export_activity = None;
+                        if matches!(self.pending, Some(Pending::Close)) {
+                            self.cancel_pending();
+                        }
                     }
                     if scope == ErrorScope::Preview(self.generation) {
                         self.reconstruction_progress = None;
@@ -858,6 +877,17 @@ impl Editor {
         }
     }
     pub(super) fn perform_pending(&mut self, ctx: &egui::Context) {
+        if self.autosave.in_flight.is_some() {
+            return;
+        }
+        if self.dirty() {
+            self.save();
+            return;
+        }
+        if matches!(self.pending, Some(Pending::Close)) && self.export_activity.is_some() {
+            self.close_after_save = true;
+            return;
+        }
         self.close_after_save = false;
         match self.pending.take() {
             Some(Pending::Close) => {

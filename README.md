@@ -94,8 +94,11 @@ Eligible coherent CUDA devices share the existing sensor/output allocations;
 In the editor, drop a photo to open it. Scroll over the photo to zoom at the
 pointer, drag to pan, press `F` to fit, `1` for actual pixels, and `B` to compare.
 The sidebar follows processing order from **Sensor** to **Output & display**.
-Click a module to open or close it. Double-click a slider track or label to reset it. Exports run in the background
-without blocking editing, and slow tasks show live progress bars with cancellation (`Esc`).
+Click a module to open or close it. Double-click a slider track or label to reset it.
+Click the arrow beside **Export** to choose the color space or **Limit long edge**.
+The size follows the crop and never enlarges it. Reduced exports filter the full-resolution
+edit in linear light. Full size is the default. Exports run in the background, and closing
+the editor waits for the file to finish. Press `Esc` to cancel supported tasks.
 Hover in **Pan** to read source and processed RGB in the bottom bar. Switch the
 sidebar between **Histogram** and **Vectorscope**, or open **Warnings** for
 sensor clipping, output clipping, and export-gamut overlays. Above 400% the

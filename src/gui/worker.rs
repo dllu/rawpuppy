@@ -76,7 +76,7 @@ pub(super) enum Work {
         path: PathBuf,
         image: Arc<SensorImage>,
         edits: Edits,
-        space: OutputSpace,
+        options: ExportOptions,
     },
 }
 pub(super) enum Reply {
@@ -631,15 +631,15 @@ pub(super) fn worker_with_progress(
                 path,
                 image,
                 edits,
-                space,
+                options,
             } => run_export(
-                &mut renderer,
+                backend,
                 load_id,
                 original,
                 path,
                 image,
                 edits,
-                space,
+                options,
                 &report_progress,
             ),
         })();
@@ -689,13 +689,13 @@ pub(super) fn worker_with_progress(
 
 #[expect(clippy::too_many_arguments)]
 fn run_export(
-    renderer: &mut Renderer,
+    backend: Backend,
     load_id: u64,
     original: PathBuf,
     path: PathBuf,
     image: Arc<SensorImage>,
     edits: Edits,
-    space: OutputSpace,
+    options: ExportOptions,
     report_progress: &impl Fn(ErrorScope, String, Option<f32>),
 ) -> Result<Reply> {
     let scope = ErrorScope::Export(load_id);
@@ -703,10 +703,18 @@ fn run_export(
         path.canonicalize().ok().as_ref() != Some(&original.canonicalize()?),
         "Export cannot overwrite the original"
     );
+    // Keep verification and resizing identical across both worker entry
+    // points, and release all export buffers when the job ends.
+    let mut renderer = Renderer::for_export(backend);
     renderer.set_document(original);
     let capture = image.metadata.capture.clone();
-    report_progress(scope, "Rendering full resolution…".into(), Some(0.15));
-    let rendered = renderer.render(image, &edits, None)?;
+    let [w, h] = options.dimensions(&image, &edits);
+    let stage = format!("Rendering {w} × {h} px…");
+    report_progress(scope, stage.clone(), Some(0.15));
+    let rendered =
+        renderer.render_with_progress(image, &edits, options.max_edge(), |fraction| {
+            report_progress(scope, stage.clone(), Some(0.15 + 0.6 * fraction));
+        })?;
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -717,12 +725,12 @@ fn run_export(
         format!("Encoding {ext} and writing EXIF…"),
         Some(0.75),
     );
-    export::write_with_metadata(&path, &rendered, space, true, &capture)?;
+    export::write_with_metadata(&path, &rendered, options.space, true, &capture)?;
     report_progress(scope, "Finalizing file…".into(), Some(0.98));
     Ok(Reply::Exported { load_id, path })
 }
 
-/// Dedicated background lane for full-resolution exports so previews and editing stay responsive.
+/// Dedicated background lane for exports so previews and editing stay responsive.
 pub(super) fn export_worker(
     rx: mpsc::Receiver<Work>,
     tx: mpsc::Sender<Reply>,
@@ -745,31 +753,27 @@ pub(super) fn export_worker(
             path,
             image,
             edits,
-            space,
+            options,
         } = work
         else {
             continue;
         };
         let scope = ErrorScope::Export(load_id);
         let destination = format!("Exporting {}", path.display());
-        // Create a fresh renderer per export and drop it immediately afterward so
-        // idle exports retain zero extra GPU/RAM buffers.
-        let mut renderer = Renderer::for_export(backend);
         let reply = run_export(
-            &mut renderer,
+            backend,
             load_id,
             original,
             path,
             image,
             edits,
-            space,
+            options,
             &report_progress,
         )
         .unwrap_or_else(|e| Reply::Error {
             scope,
             message: format!("{:#}", e.context(destination)),
         });
-        drop(renderer);
         if tx.send(reply).is_err() {
             break;
         }

@@ -256,7 +256,7 @@ impl Editor {
                     if let Some(inspection) = &self.inspection {
                         if let Some(texture) = &self.warning_texture
                             && inspection.options.warnings == self.warnings
-                            && inspection.options.space == self.space
+                            && inspection.options.space == self.export_options.space
                         {
                             painter.image(texture.id(), photo_rect, uv, Color32::WHITE);
                         }
@@ -515,7 +515,7 @@ impl Editor {
                                 Sampling::OutputPixels
                             },
                             warnings: self.warnings,
-                            space: self.space,
+                            space: self.export_options.space,
                         },
                     });
                     self.preview_pending = false;

@@ -481,7 +481,7 @@ fn durable_failures_preserve_newer_activity_and_the_worker_recovers() {
         path: failed_export.clone(),
         image: image.clone(),
         edits: edits.clone(),
-        space: OutputSpace::Srgb,
+        options: ExportOptions::default(),
     })
     .unwrap();
     send.send(Work::Open {
@@ -554,7 +554,7 @@ fn durable_failures_preserve_newer_activity_and_the_worker_recovers() {
         path: exported.clone(),
         image,
         edits: edits.clone(),
-        space: OutputSpace::Srgb,
+        options: ExportOptions::default(),
     })
     .unwrap();
     let Reply::Saved {
